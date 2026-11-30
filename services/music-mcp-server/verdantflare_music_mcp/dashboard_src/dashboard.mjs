@@ -808,6 +808,21 @@ function renderModelsSection() {
   notifyResize();
 }
 
+function formatToolInputSchema(tool) {
+  const schema = tool?.inputSchema || tool?.input_schema;
+  const props = schema && typeof schema.properties === "object" ? schema.properties : null;
+  if (!props || Object.keys(props).length === 0) return "";
+  const reqSet = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const items = Object.entries(props).map(([field, spec]) => {
+    const typeLabel = Array.isArray(spec?.anyOf)
+      ? spec.anyOf.map((s) => s?.type).filter(Boolean).join("|") || "any"
+      : (spec?.type || "any");
+    const isReq = reqSet.has(field);
+    return `<span class="mcp-param-pill" data-param-name="${esc(field)}" data-param-type="${esc(typeLabel)}" data-param-required="${isReq ? "true" : "false"}"><code>${esc(field)}</code>:${esc(typeLabel)}${isReq ? "*" : "?"}</span>`;
+  });
+  return `<div class="mcp-tool-params" style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;">${items.join("")}</div>`;
+}
+
 function renderMcpSection() {
   const liveTools = Array.isArray(mcpStatus?.tools) ? mcpStatus.tools : [];
   const liveToolMap = new Map(liveTools.filter((t) => t && t.name).map((t) => [t.name, t]));
@@ -822,7 +837,7 @@ function renderMcpSection() {
         const firstLine = String(liveItem?.description || "")
           .split(/\r?\n/)[0]
           .trim();
-        return [name, defaultDesc || firstLine || name];
+        return [name, defaultDesc || firstLine || name, liveItem || null];
       });
     return {
       title: `${g.title}（${items.length} 项）`,
@@ -839,6 +854,7 @@ function renderMcpSection() {
         String(t.description || "")
           .split(/\r?\n/)[0]
           .trim() || t.name,
+        t,
       ]),
     });
   }
@@ -874,10 +890,11 @@ function renderMcpSection() {
       <div class="mcp-tool-list">
         ${g.tools
           .map(
-            ([name, desc]) => `
-          <div class="mcp-tool-item">
+            ([name, desc, liveItem]) => `
+          <div class="mcp-tool-item" data-tool-name="${esc(name)}">
             <code>${esc(name)}</code>
             <span style="color:var(--muted);">${esc(desc)}</span>
+            ${formatToolInputSchema(liveItem)}
           </div>
         `
           )

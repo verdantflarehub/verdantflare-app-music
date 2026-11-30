@@ -145,10 +145,13 @@ class ServiceURLs:
     music_editor_backend: str = "ace_step_v1_5"
     music_editor_bearer_token: str | None = None
     duet_model: str = "acestep-v15-base"
+    yue2: str | None = None
+    yue2_bearer_token: str | None = None
 
     @classmethod
     def from_environment(cls) -> "ServiceURLs":
         editor = os.environ.get("MUSIC_EDITOR_URL", "").strip().rstrip("/")
+        yue2 = os.environ.get("MUSIC_YUE2_URL", "").strip().rstrip("/")
         return cls(
             music3=os.environ.get("MUSIC3_URL", "http://music-minimax-music3:8000").rstrip("/"),
             uvr5=os.environ.get("UVR5_URL", "http://music-uvr5:8000").rstrip("/"),
@@ -163,6 +166,12 @@ class ServiceURLs:
             ).strip(),
             music_editor_bearer_token=os.environ.get("MUSIC_EDITOR_BEARER_TOKEN") or None,
             duet_model=os.environ.get("MUSIC_DUET_MODEL", "acestep-v15-base").strip(),
+            yue2=yue2 or None,
+            yue2_bearer_token=(
+                os.environ.get("YUE2_API_KEY")
+                or os.environ.get("MUSIC_EDITOR_BEARER_TOKEN")
+                or None
+            ),
         )
 
 
@@ -521,6 +530,7 @@ class MusicExecutor:
                 "uvr5": "uvr5",
                 "rvc": "rvc",
                 "music_editor": "ace-step",
+                "yue2": "yue2",
             }
             ckey = consumer_map.get(service)
             if ckey is not None:
@@ -854,6 +864,10 @@ class MusicExecutor:
         token = self.service_urls.music_editor_bearer_token
         return {"Authorization": f"Bearer {token}"} if token else {}
 
+    def _yue2_headers(self) -> dict[str, str]:
+        token = self.service_urls.yue2_bearer_token or self.service_urls.music_editor_bearer_token
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
     @staticmethod
     def _ace_data(payload: dict[str, object], operation: str) -> object:
         if payload.get("code") != 200 or payload.get("error") not in {None, ""}:
@@ -869,6 +883,7 @@ class MusicExecutor:
         voice_source: str | None = None,
         voice_model_id: str | None = None,
         require_local_redraw: bool = False,
+        require_score_cover: bool = False,
     ) -> dict[str, object]:
         base_requirements = {
             "generate": ("music3",),
@@ -910,12 +925,15 @@ class MusicExecutor:
             "lyrics_aligner": self.service_urls.lyrics_aligner,
             "mixer": self.service_urls.mixer,
             "music_editor": self.service_urls.music_editor,
+            "yue2": self.service_urls.yue2,
         }
         required_services = set(base_requirements[workflow])
         if workflow == "full_song" and voice_source in {"approved_model", "authorized_recordings"}:
             required_services.update({"uvr5", "rvc"})
         if require_local_redraw:
             required_services.add("music_editor")
+        if require_score_cover:
+            required_services.add("yue2")
         checks: list[dict[str, object]] = []
         blocking_conditions: list[str] = []
 
@@ -928,7 +946,7 @@ class MusicExecutor:
             kwargs = (
                 {"headers": self._music_editor_headers()}
                 if service == "music_editor"
-                else {}
+                else ({"headers": self._yue2_headers()} if service == "yue2" else {})
             )
             check = self._probe_health(service, url, **kwargs)
             checks.append(check)
@@ -986,6 +1004,10 @@ class MusicExecutor:
                     pass
                 if not duet_model_ready:
                     blocking_conditions.append("ACE-Step duet base model is not loaded")
+        yue2_configured = self.service_urls.yue2 is not None
+        yue2_check = next((c for c in checks if c["service"] == "yue2"), None)
+        yue2_ready = bool(yue2_check and yue2_check.get("ready") is True)
+        yue2_wake = bool(yue2_check and yue2_check.get("wake_on_task") is True)
         backend_ready = bool(checks) and all(check["ready"] is True for check in checks)
         return {
             "status": "ready" if not blocking_conditions else "blocked",
@@ -1003,6 +1025,15 @@ class MusicExecutor:
                 "ready": redraw_ready,
                 "backend": self.service_urls.music_editor_backend,
                 "contract": "ace_step_v1_5_repaint",
+            },
+            "score_cover": {
+                "configured": yue2_configured,
+                "ready": yue2_ready,
+                "wake_on_task": yue2_wake,
+                "sheetsage2": "ready" if yue2_ready else ("wake_on_task" if yue2_wake else "not_ready"),
+                "yue2": "ready" if yue2_ready else ("wake_on_task" if yue2_wake else "not_ready"),
+                "contract": "sheetsage2 + yue2_3b_cover",
+                "license": "CC-BY-NC-4.0",
             },
             "duet_generation": {
                 "model": self.service_urls.duet_model,

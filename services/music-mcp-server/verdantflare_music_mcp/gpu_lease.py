@@ -482,6 +482,14 @@ SCHEDULER_CONSUMER_SPECS: dict[str, dict[str, object]] = {
         "priority_class": "shared_slice",
         "deployment": "music-ace-step",
     },
+    "yue2": {
+        "consumer_kind": "yue2",
+        "stage_id": "yue2_score_cover",
+        "card_count": 1,
+        "peak_budget_mib": 15360,
+        "priority_class": "shared_slice",
+        "deployment": "music-yue2",
+    },
 }
 
 

@@ -24,6 +24,7 @@ from .dashboard import MusicDashboard
 from .duet import DuetLine
 from .executor import MusicExecutor, ServiceURLs
 from .registry import EtcdRegistry
+from . import score_cover as _score_cover
 from .results import artifact_result, structured_result
 from .tasks import TaskNotFound, TaskStore
 
@@ -103,20 +104,22 @@ def _emit_artifact_result(
     return artifact_result(active_s, project_id, operation, records)
 
 
-@mcp.tool(name="workflow.preflight", description='Check technical readiness, voice-model availability and redraw capability. Readiness is not musical approval.' + "\n\n" + MUSIC_REVIEW_RULES)
+@mcp.tool(name="workflow.preflight", description='Check technical readiness, voice-model availability, redraw and score-cover capability. Readiness is not musical approval.' + "\n\n" + MUSIC_REVIEW_RULES)
 def workflow_preflight(
     workflow: str,
     voice_source: str | None = None,
     voice_model_id: str | None = None,
     require_local_redraw: bool = False,
+    require_score_cover: bool = False,
 ) -> types.CallToolResult:
-    """Check technical readiness, exact voice-model availability, and redraw capability before creation."""
+    """Check technical readiness, exact voice-model availability, redraw, and YuE2 score-cover capability."""
     return structured_result(
         executor.preflight(
             workflow=workflow,
             voice_source=voice_source,
             voice_model_id=voice_model_id,
             require_local_redraw=require_local_redraw,
+            require_score_cover=require_score_cover,
         )
     )
 
@@ -337,6 +340,72 @@ def music_redraw(
             "revision_number": revision_number,
         },
     )
+
+
+@mcp.tool(name="music.transcribe_score", description="Extract an immutable raw lead-sheet score (score.raw.json) from a project audio artifact using SheetSage2 (CC-BY-NC-4.0). Always review and register via music.register_score before music.cover_from_score.")
+def music_transcribe_score(
+    project_id: str,
+    request_id: str,
+    audio_asset_id: str,
+    vocal_asset_id: str | None = None,
+) -> types.CallToolResult:
+    """Transcribe a project audio artifact into an immutable score.raw.json lead sheet."""
+    result = _score_cover.transcribe_score(
+        executor,
+        project_id=project_id,
+        request_id=request_id,
+        audio_asset_id=audio_asset_id,
+        vocal_asset_id=vocal_asset_id,
+    )
+    return structured_result(result)
+
+
+@mcp.tool(name="music.register_score", description="Validate and register an immutable reviewed lead-sheet score (score.reviewed.json) bound to its raw_score_asset_id and source_audio_asset_id.")
+def music_register_score(
+    project_id: str,
+    request_id: str,
+    raw_score_asset_id: str,
+    reviewed_score_json: dict[str, object] | str,
+) -> types.CallToolResult:
+    """Register a human- or script-reviewed score.reviewed.json bound to raw_score_asset_id."""
+    result = _score_cover.register_score(
+        executor,
+        project_id=project_id,
+        request_id=request_id,
+        raw_score_asset_id=raw_score_asset_id,
+        reviewed_score_json=reviewed_score_json,
+    )
+    return structured_result(result)
+
+
+@mcp.tool(name="music.cover_from_score", description="Generate a score-conditioned 48kHz/24-bit stereo cover rearrangement using YuE2-3B + YuE2-Vae (CC-BY-NC-4.0) from a reviewed score.reviewed.json artifact. Rejects raw scores." + "\n\n" + MUSIC_REVIEW_RULES)
+def music_cover_from_score(
+    project_id: str,
+    request_id: str,
+    score_asset_id: str,
+    lyrics: str,
+    instructions: str,
+    vocal_language: str = "zh",
+    cot: str = "melody",
+    voice_prefix_asset_id: str | None = None,
+    max_duration_seconds: float = 60.0,
+    seed: int = 831001,
+) -> types.CallToolResult:
+    """Generate a score-conditioned cover candidate Demo_Cover_1.wav from score.reviewed.json."""
+    result = _score_cover.cover_from_score(
+        executor,
+        project_id=project_id,
+        request_id=request_id,
+        score_asset_id=score_asset_id,
+        lyrics=lyrics,
+        instructions=instructions,
+        vocal_language=vocal_language,
+        cot=cot,
+        voice_prefix_asset_id=voice_prefix_asset_id,
+        max_duration_seconds=max_duration_seconds,
+        seed=seed,
+    )
+    return structured_result(result)
 
 
 @mcp.tool(name="stems.separate")

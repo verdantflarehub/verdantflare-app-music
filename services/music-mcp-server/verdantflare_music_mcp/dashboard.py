@@ -140,6 +140,7 @@ class MusicDashboard:
         service_defs = [
             ("music3", "music-minimax-music3", self.executor.service_urls.music3, "resident", "MiniMax Music 3"),
             ("ace_step", "music-ace-step", self.executor.service_urls.music_editor, "on_demand", "ACE-Step 1.5"),
+            ("yue2", "music-yue2", self.executor.service_urls.yue2, "on_demand", "YuE2-3B + SheetSage2"),
             ("uvr5", "music-uvr5", self.executor.service_urls.uvr5, "resident", "UVR5 MelBand RoFormer"),
             ("rvc", "music-rvc", self.executor.service_urls.rvc, "resident", "RVC v2 Voice Conversion"),
             ("lyrics_aligner", "music-lyrics-aligner", self.executor.service_urls.lyrics_aligner, "resident", "Stable Whisper Aligner"),
@@ -160,8 +161,13 @@ class MusicDashboard:
                 )
                 continue
             try:
-                headers = self.executor._music_editor_headers() if key == "ace_step" else {}
-                resp = self.executor.client.get(f"{url}/health", headers=headers, timeout=2.5)
+                headers = (
+                    self.executor._music_editor_headers()
+                    if key == "ace_step"
+                    else (self.executor._yue2_headers() if key == "yue2" else {})
+                )
+                probe_path = "/ready" if key == "yue2" else "/health"
+                resp = self.executor.client.get(f"{url}{probe_path}", headers=headers, timeout=2.5)
                 ready = 200 <= resp.status_code < 300
                 status = "ready" if ready else ("on_demand" if mode == "on_demand" else "degraded")
             except Exception:
@@ -232,7 +238,7 @@ class MusicDashboard:
                 "title": "本地 · Local 5090",
                 "badge": "本地常驻 / 按需",
                 "badge_tone": "ready",
-                "subtitle": "6 个本地模型与声线资产 · local-nvme Retain 持久化卷",
+                "subtitle": "7 个本地模型与声线资产 · local-nvme Retain 持久化卷",
                 "models": [
                     {
                         "model_id": "minimax-music3",
@@ -269,6 +275,25 @@ class MusicDashboard:
                         ],
                         "storage_pvc": "music-ace-step-data (/data/models/music/ace-step)",
                         "revision": "acestep-v15-base",
+                    },
+                    {
+                        "model_id": "yue2-3b-sheetsage2",
+                        "title": "YuE2-3B + SheetSage2",
+                        "version": "v0.1.0 · CC-BY-NC-4.0 (非商业许可)",
+                        "brand": "yue2",
+                        "license": "CC-BY-NC-4.0",
+                        "status": "on_demand" if not svc_map.get("yue2", {}).get("ready") else "ready",
+                        "status_label": "Ready · 在线" if svc_map.get("yue2", {}).get("ready") else "On-Demand · 副本 0 按需唤醒",
+                        "description": "符号曲谱提取（SheetSage2）与曲谱条件自回归翻唱重编（YuE2-3B + YuE2-Vae），将原曲旋律与原唱波形解耦，输出 48kHz / 24-bit 立体声 WAV。模型许可为 CC-BY-NC-4.0（仅限个人/非商业研发创作）。",
+                        "capabilities": ["music.transcribe_score", "music.register_score", "music.cover_from_score"],
+                        "specs": [
+                            {"label": "扒谱与生成", "value": "SheetSage2 + YuE2-3B + YuE2-Vae"},
+                            {"label": "翻唱契约", "value": "sheetsage2 + yue2_3b_cover"},
+                            {"label": "开源许可", "value": "CC-BY-NC-4.0 (非商业)"},
+                            {"label": "常驻策略", "value": "按需唤醒 (replicas: 0)"},
+                        ],
+                        "storage_pvc": "music-yue2-data (/data/models/music/yue2)",
+                        "revision": "yue2-3b-v0.1.0",
                     },
                     {
                         "model_id": "uvr5-melband-roformer",
@@ -398,6 +423,29 @@ class MusicDashboard:
                 ],
                 "teamScope": "局部时间窗重绘 (R2M, ≤ 60s)、双人分唱蓝图规划、统一伴奏主干与分角色单轨干声生成 (DUET) · 48kHz WAV",
                 "vendorScope": "ACE-Step v1.5 Base · 多段落歌词驱动编曲与局部条件重绘",
+                "voices": [],
+            },
+            {
+                "id": "local-yue2-score-cover",
+                "channel": "本地",
+                "biz": "曲谱翻唱",
+                "title": "YuE2-3B + SheetSage2",
+                "modelId": "yue2-3b-sheetsage2",
+                "license": "CC-BY-NC-4.0",
+                "status": "on_demand" if not svc_map.get("yue2", {}).get("ready") else "ready",
+                "desc": "先通过 SheetSage2 提取可编辑主旋律与和弦曲谱，审核固化后再由 YuE2-3B + YuE2-Vae 按新编曲风格与歌词重新演绎，输出 48kHz / 24-bit WAV（CC-BY-NC-4.0 非商业许可）。",
+                "specLine": "48kHz / 24-bit WAV · 曲谱约束重编 · CC-BY-NC-4.0",
+                "caps": ["SCORE · 自动扒谱", "COVER · 曲谱约束重编"],
+                "refQuota": "music.transcribe_score 接收 1 轨音频 / music.cover_from_score 接收 score.reviewed.json + 可选 30s 干声前缀",
+                "maxSize": "≤ 50MB",
+                "outputSpecs": ["48kHz", "24-bit", "WAV"],
+                "tools": [
+                    "music.transcribe_score",
+                    "music.register_score",
+                    "music.cover_from_score",
+                ],
+                "teamScope": "符号曲谱提取与审核门禁、纯钢琴等跨风格曲谱约束翻唱重编 · 48kHz / 24-bit WAV",
+                "vendorScope": "M-A-P SheetSage2 + YuE2-3B + YuE2-Vae (CC-BY-NC-4.0 非商业许可)",
                 "voices": [],
             },
             {

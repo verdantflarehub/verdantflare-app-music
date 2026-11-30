@@ -185,7 +185,7 @@ class DashboardAndTasksTest(unittest.TestCase):
                 cat_resp = client.get("/api/model-catalog")
                 self.assertEqual(cat_resp.status_code, 200)
                 cat_json = cat_resp.json()
-                self.assertEqual(len(cat_json["models"]), 6)
+                self.assertEqual(len(cat_json["models"]), 7)
                 self.assertEqual(len(cat_json["channels"]), 1)
                 self.assertEqual(cat_json["channels"][0]["channel_id"], "local")
                 models_by_id = {m["id"]: m for m in cat_json["models"]}
@@ -198,10 +198,10 @@ class DashboardAndTasksTest(unittest.TestCase):
 
                 mcp_resp = client.get("/api/mcp/status")
                 self.assertEqual(mcp_resp.status_code, 200)
-                self.assertEqual(len(mcp_resp.json()["tools"]), 27)
+                self.assertEqual(len(mcp_resp.json()["tools"]), 30)
                 dash_mcp_resp = client.get("/dashboard/api/mcp")
                 self.assertEqual(dash_mcp_resp.status_code, 200)
-                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 27)
+                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 30)
 
                 # 5. Audio preview & lossless chunk download
                 prev_resp = client.get(f"/api/artifacts/{rec.artifact_id}/preview")
@@ -251,6 +251,55 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(client.delete(f"/music/api/tasks/{task_id}").status_code, 404)
                 # Verify deleted task is not resurrected by sync_from_artifacts
                 self.assertEqual(len(TaskStore(store).list_tasks()), 1)
+
+    def test_yue2_model_catalog_on_demand_and_ready_and_dynamic_schema_renderer(self) -> None:
+        from pathlib import Path
+        from verdantflare_music_mcp.dashboard import MusicDashboard
+        from verdantflare_music_mcp.executor import MusicExecutor, ServiceURLs
+        import httpx
+
+        for yue2_ready, expected_status in ((False, "on_demand"), (True, "ready")):
+            def handler(request: httpx.Request, _ready: bool = yue2_ready) -> httpx.Response:
+                if request.url.host == "yue2":
+                    return httpx.Response(200 if _ready else 503, json={"ready": _ready})
+                return httpx.Response(200, json={"status": "ok", "data": []})
+
+            with tempfile.TemporaryDirectory() as tmp:
+                store = ArtifactStore(Path(tmp))
+                ex = MusicExecutor(
+                    store=store,
+                    service_urls=ServiceURLs(
+                        music3="http://music3:8000",
+                        uvr5="http://uvr5:8000",
+                        rvc="http://rvc:8000",
+                        lyrics_aligner="http://aligner:8000",
+                        mixer="http://mixer:8000",
+                        music_editor="http://acestep:8001",
+                        yue2="http://yue2:8002",
+                    ),
+                    client=httpx.Client(transport=httpx.MockTransport(handler)),
+                )
+                dash = MusicDashboard(
+                    store=store,
+                    tasks=TaskStore(store),
+                    executor=ex,
+                    registry=None,
+                    tools_schema=[],
+                )
+                catalog = dash.build_model_catalog()
+                local_ch = next(c for c in catalog["channels"] if c["channel_id"] == "local")
+                yue2_card = next(m for m in local_ch["models"] if m["model_id"] == "yue2-3b-sheetsage2")
+                self.assertEqual(yue2_card["status"], expected_status)
+                self.assertEqual(yue2_card["license"], "CC-BY-NC-4.0")
+                flat_card = next(m for m in catalog["models"] if m["modelId"] == "yue2-3b-sheetsage2")
+                self.assertEqual(flat_card["status"], expected_status)
+
+        mjs_path = Path(__file__).resolve().parents[1] / "verdantflare_music_mcp" / "dashboard_src" / "dashboard.mjs"
+        mjs_text = mjs_path.read_text(encoding="utf-8")
+        self.assertIn("formatToolInputSchema", mjs_text)
+        self.assertIn("data-param-name", mjs_text)
+        self.assertIn("data-param-type", mjs_text)
+        self.assertIn("data-param-required", mjs_text)
 
 
 if __name__ == "__main__":
