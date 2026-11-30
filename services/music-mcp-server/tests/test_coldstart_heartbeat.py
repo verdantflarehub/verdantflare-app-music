@@ -90,6 +90,7 @@ class ColdStartHeartbeatTest(unittest.TestCase):
             lock = ObservedLock()
             state = {"time": 0, "expires": 90, "version": 1}
             identity = {"pod_uid": "pod", "container_id": "container", "boot_id": "boot",
+                        "supervisor_pid": 41, "supervisor_starttime_ticks": 100,
                         "visible_gpu_uuids": ["gpu"]}
             lease = {"lease_id": "lease", "fencing_token": 7, "version": 1}
             if warm:
@@ -129,6 +130,7 @@ class ColdStartHeartbeatTest(unittest.TestCase):
                 executor = MusicExecutor(ArtifactStore(Path(tmp)), ServiceURLs("m", "u", "r", "l", "a"),
                                          client=client, gpu=gpu, scheduler=scheduler)
                 executor._probe_runtime_identity = Mock(return_value=identity)
+                executor._wait_music3_startup_identity = Mock(return_value=identity)
                 executor._wait_music3 = Mock()
                 executor._wait_service_ready = Mock()
                 thread_api = SimpleNamespace(Event=lambda: ticks, Lock=lambda: lock, Thread=threading.Thread)
@@ -137,7 +139,7 @@ class ColdStartHeartbeatTest(unittest.TestCase):
                                           state=state, lock=lock, bind=bind, heartbeat=heartbeat)
                 self.assertTrue(ticks.is_set())
 
-    def test_cold_start_outlives_ttl_and_binds_latest_version(self):
+    def test_cold_start_binds_before_model_wait_and_outlives_ttl(self):
         for legacy in (False, True):
             with self.subTest(legacy=legacy), self.fixture(legacy=legacy) as f:
                 def wait(*args):
@@ -150,20 +152,21 @@ class ColdStartHeartbeatTest(unittest.TestCase):
                     self.assertEqual(headers, {"X-Test-Grant": "granted"})
                     self.assertEqual(f.state["time"], 120)
                 self.assertEqual(f.scheduler.heartbeat.call_count, 4)
-                self.assertEqual(f.scheduler.bind_target.call_args.kwargs["expected_version"], 5)
+                self.assertEqual(f.scheduler.bind_target.call_args.kwargs["expected_version"], 1)
                 self.assertEqual(f.scheduler.release.call_args.kwargs["expected_version"], 6)
                 self.assertEqual(f.gpu.renew.call_count, 4 if legacy else 0)
 
     def test_heartbeat_failure_blocks_bind_and_inference_even_after_recovery(self):
         for recover in (False, True):
             with self.subTest(recover=recover), self.fixture() as f:
-                def wait(*args):
+                def wait(*args, **kwargs):
                     f.scheduler.heartbeat.side_effect = SchedulerError("FENCING_TOKEN_REVOKED", status_code=409)
                     f.ticks.step()
                     if recover:
                         f.scheduler.heartbeat.side_effect = f.heartbeat
                         f.ticks.step()
-                f.executor._wait_service_ready.side_effect = wait
+                    return f.executor._probe_runtime_identity.return_value
+                f.executor._wait_music3_startup_identity.side_effect = wait
                 with self.assertRaisesRegex(ExecutionError, "gpu_lease_heartbeat_failed"):
                     with f.executor._hold_consumer_gpu("music3", "http://worker"):
                         self.fail("invalid lease admitted inference")
@@ -184,7 +187,7 @@ class ColdStartHeartbeatTest(unittest.TestCase):
             f.executor._probe_runtime_identity.side_effect = probe
             with f.executor._hold_consumer_gpu("music3", "http://worker"):
                 pass
-            self.assertEqual(f.scheduler.bind_target.call_args.kwargs["expected_version"], 5)
+            self.assertEqual(f.scheduler.bind_target.call_args.kwargs["expected_version"], 1)
 
     def test_bind_serializes_a_concurrent_heartbeat(self):
         with self.fixture() as f:
@@ -206,6 +209,7 @@ class ColdStartHeartbeatTest(unittest.TestCase):
             f.scheduler.bind_target.assert_not_called()
             f.gpu.scale_deployment_to.assert_not_called()
             f.executor._wait_service_ready.assert_not_called()
+            f.executor._wait_music3_startup_identity.assert_not_called()
             self.assertEqual(f.scheduler.release.call_args.kwargs["expected_version"], 2)
 
     def test_heartbeat_failure_after_binding_still_blocks_grant(self):
@@ -230,13 +234,86 @@ class ColdStartHeartbeatTest(unittest.TestCase):
             def wait(*args):
                 f.ticks.step()
                 raise ExecutionError("model_readiness_failed")
-            f.executor._wait_service_ready.side_effect = wait
+            f.executor._wait_music3.side_effect = wait
             with self.assertRaisesRegex(ExecutionError, "model_readiness_failed"):
                 with f.executor._hold_consumer_gpu("music3", "http://worker"):
                     self.fail("unready worker admitted inference")
             f.scheduler.build_grant_headers.assert_not_called()
-            self.assertEqual(f.scheduler.release.call_args.kwargs["expected_version"], 2)
-            self.assertEqual(f.scheduler.release.call_args.kwargs["reclaim_mode"], "abort_unstarted")
+            self.assertEqual(f.scheduler.release.call_args.kwargs["expected_version"], 3)
+            self.assertEqual(f.scheduler.release.call_args.kwargs["reclaim_mode"], "")
+            self.assertFalse(f.scheduler.release.call_args.kwargs["worker_settled"])
+            f.gpu.stop_deployment_and_wait.assert_not_called()
+
+    def test_unbound_60s_deadline_does_not_expire_during_bound_model_warmup(self):
+        with self.fixture() as f:
+            state = {"bound": False}
+            def bind(*args, **kwargs):
+                if f.state["time"] >= 60:
+                    raise SchedulerError("FENCING_TOKEN_REVOKED", status_code=409)
+                result = f.bind(*args, **kwargs)
+                state["bound"] = True
+                return result
+            def heartbeat(*args):
+                if not state["bound"] and f.state["time"] >= 60:
+                    raise SchedulerError("FENCING_TOKEN_REVOKED", status_code=409)
+                return f.heartbeat(*args)
+            def warmup():
+                for _ in range(4):
+                    f.state["time"] += 30
+                    f.ticks.step()
+            f.scheduler.bind_target.side_effect = bind
+            f.scheduler.heartbeat.side_effect = heartbeat
+            f.executor._wait_music3.side_effect = warmup
+            f.executor._wait_service_ready.side_effect = lambda *args: warmup()
+            with f.executor._hold_consumer_gpu("music3", "http://worker"):
+                self.assertEqual(f.state["time"], 120)
+                self.assertTrue(state["bound"])
+
+    def test_replacement_after_warmup_never_gets_grant_or_cleanup(self):
+        with self.fixture() as f:
+            f.executor._probe_runtime_identity.return_value = {
+                **f.executor._probe_runtime_identity.return_value, "pod_uid": "replacement",
+            }
+            with self.assertRaisesRegex(ExecutionError, "music3_runtime_identity_changed"):
+                with f.executor._hold_consumer_gpu("music3", "http://worker"):
+                    self.fail("replacement received original lease")
+            f.scheduler.build_grant_headers.assert_not_called()
+            f.gpu.stop_deployment_and_wait.assert_not_called()
+            self.assertFalse(f.scheduler.release.call_args.kwargs["worker_settled"])
+
+
+class StartupIdentityDeadlineTest(unittest.TestCase):
+    def executor(self):
+        executor = object.__new__(MusicExecutor)
+        executor.gpu = GpuCoordinator(MemoryApi(), "", "", ready_seconds=900)
+        return executor
+
+    def test_elapsed_scale_time_cannot_reset_unbound_deadline(self):
+        executor = self.executor()
+        with patch("verdantflare_music_mcp.executor.time.monotonic", return_value=50), \
+                patch("verdantflare_music_mcp.executor.probe_startup_identity") as probe:
+            with self.assertRaisesRegex(ExecutionError, "music3_startup_identity_unavailable"):
+                executor._wait_music3_startup_identity("music-minimax-music3", "http://worker", deadline=45)
+            probe.assert_not_called()
+
+    def test_identity_absence_stops_after_bounded_polling(self):
+        executor = self.executor()
+        clock = {"t": 0}
+        def sleep(seconds):
+            clock["t"] += seconds
+        with patch("verdantflare_music_mcp.executor.time.monotonic", side_effect=lambda: clock["t"]), \
+                patch("verdantflare_music_mcp.executor.time.sleep", side_effect=sleep), \
+                patch("verdantflare_music_mcp.executor.probe_startup_identity", return_value={}) as probe:
+            with self.assertRaisesRegex(ExecutionError, "music3_startup_identity_unavailable"):
+                executor._wait_music3_startup_identity("music-minimax-music3", "http://worker")
+            self.assertEqual(clock["t"], 45)
+            self.assertEqual(probe.call_count, 45)
+
+    def test_startup_identity_returns_without_waiting_for_model_readiness(self):
+        executor = self.executor()
+        with patch("verdantflare_music_mcp.executor.probe_startup_identity", return_value={"pod_uid": "assigned"}):
+            self.assertEqual(executor._wait_music3_startup_identity("music-minimax-music3", "http://worker"),
+                             {"pod_uid": "assigned"})
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ from .gpu_lease import (
     SchedulerLeaseClient,
 )
 from .conditioning import check as check_conditioning
+from .music3_bootstrap import probe_startup_identity, same_runtime_identity
 from .duet import DuetLine, build_duet_plan, fit_vocal_to_backing, lyrics_for_voice, pcm16_wav, preview_duet, read_duet_plan, validate_vocal_isolation
 
 
@@ -573,6 +574,19 @@ class MusicExecutor:
             pass
         return {}
 
+    def _wait_music3_startup_identity(self, deployment: str, service_url: str, *, deadline=None) -> dict[str, object]:
+        # Leave headroom under the scheduler's independent 60s unbound deadline.
+        local_deadline = time.monotonic() + min(45, self.gpu.ready_seconds)
+        deadline = min(deadline, local_deadline) if deadline is not None else local_deadline
+        while time.monotonic() < deadline:
+            if self.gpu.api is None:
+                break
+            identity = probe_startup_identity(self.gpu.api.deployment_pods(deployment), service_url)
+            if identity:
+                return identity
+            time.sleep(1)
+        raise ExecutionError("music3_startup_identity_unavailable")
+
     @contextlib.contextmanager
     def _hold_consumer_gpu(
         self, consumer_key: str, service_url: str | None, **kwargs,
@@ -621,7 +635,6 @@ class MusicExecutor:
         replicas = self.gpu.replicas() if (use_legacy_mirror and self.gpu.enabled) else self.gpu.replicas_for(deployment)
         slots_required = int(spec["card_count"]) if replicas == 0 else 0
         target_identity = {} if replicas == 0 else self._probe_runtime_identity(service_url, probe_headers)
-
         try:
             lease_doc = self.scheduler.acquire_or_wait(
                 consumer_key=consumer_key,
@@ -636,6 +649,7 @@ class MusicExecutor:
         except SchedulerError as error:
             raise ExecutionError(f"gpu_scheduler_error:{error.code}") from error
 
+        startup_identity_deadline = time.monotonic() + min(45, self.gpu.ready_seconds)
         lease_id = str(lease_doc["lease_id"])
         fencing_token = int(lease_doc.get("fencing_token") or 0)
         version_lock = threading.Lock()
@@ -644,6 +658,7 @@ class MusicExecutor:
         stop_hb = threading.Event()
         hb_thread: threading.Thread | None = None
         heartbeat_failed = False
+        target_unconfirmed = False
         interval = max(5, self.scheduler.ttl_seconds // 3)
 
         def _hb_loop() -> None:
@@ -664,6 +679,20 @@ class MusicExecutor:
                     with contextlib.suppress(Exception):
                         self.gpu.renew()
 
+        def bind_startup_identity() -> None:
+            nonlocal lease_doc, latest_version
+            with version_lock:
+                if heartbeat_failed:
+                    raise ExecutionError("gpu_lease_heartbeat_failed")
+                try:
+                    lease_doc = self.scheduler.bind_target(
+                        lease_id, fencing_token, runtime_identity=target_identity,
+                        expected_version=latest_version,
+                    )
+                except Exception as exc:
+                    raise ExecutionError("waiting_gpu_lease") from exc
+                latest_version = max(latest_version, int(lease_doc.get("version") or 0))
+
         try:
             # Cold model startup can exceed TTL. Keep the acquired lease alive
             # throughout scaling, readiness and identity discovery, not just inference.
@@ -675,9 +704,24 @@ class MusicExecutor:
                     raise ExecutionError("waiting_gpu_lease")
                 legacy_held = True
                 self.gpu.scale_to(1)
-                self._wait_music3()
             elif replicas == 0 and service_url:
                 self.gpu.scale_deployment_to(deployment, 1)
+
+            if consumer_key == "music3" and not target_identity and service_url:
+                target_identity = self._wait_music3_startup_identity(
+                    deployment, service_url, deadline=startup_identity_deadline,
+                )
+                bind_startup_identity()
+                target_unconfirmed = True
+                self._wait_music3()
+                actual_identity = self._probe_runtime_identity(service_url, probe_headers)
+                if not same_runtime_identity(target_identity, actual_identity):
+                    target_unconfirmed = True
+                    raise ExecutionError("music3_runtime_identity_changed")
+                target_unconfirmed = False
+            elif use_legacy_mirror and self.gpu.enabled:
+                self._wait_music3()
+            elif replicas == 0 and service_url:
                 self._wait_service_ready(consumer_key, service_url, probe_headers)
 
             if not target_identity and service_url:
@@ -717,7 +761,7 @@ class MusicExecutor:
         finally:
             target_bound = bool(lease_doc.get("pod_uid"))
             proof = recorded["proof"]
-            if target_bound and service_url:
+            if target_bound and service_url and not target_unconfirmed:
                 # Re-observe active work at shutdown; a response proof may be stale.
                 proof = None
                 reclaim_headers = dict(probe_headers or {})
@@ -760,7 +804,7 @@ class MusicExecutor:
                 reclaim_mode = "abort_unstarted"
                 worker_settled = False
                 send_proof = None
-            elif can_scale_to_zero:
+            elif can_scale_to_zero and not target_unconfirmed:
                 # A sealed request is not proof that resident CUDA processes exited.
                 # Keep heartbeating until the original Pod has disappeared.
                 worker_settled = False

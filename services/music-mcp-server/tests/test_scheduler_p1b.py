@@ -276,6 +276,7 @@ class MusicSchedulerP1bTest(unittest.TestCase):
                 gpu=gpu,
                 scheduler=sched,
             )
+            executor._wait_music3_startup_identity = lambda dep, url, **kwargs: executor._probe_runtime_identity(url)
             records = executor.generate(
                 project_id="proj-1",
                 lyrics="[Verse]\n你好世界",
@@ -613,6 +614,7 @@ class MusicSchedulerP1bTest(unittest.TestCase):
                 scheduler=sched,
             )
 
+            executor._wait_music3_startup_identity = lambda dep, url, **kwargs: executor._probe_runtime_identity(url)
             outcomes: list[str] = []
 
             def run_music() -> None:
