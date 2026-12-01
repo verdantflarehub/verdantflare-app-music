@@ -8,7 +8,7 @@ ARG YUE2_WHL_NAME=yue2_infer-0.1.5-py3-none-any.whl
 
 LABEL org.opencontainers.image.source="https://github.com/verdantflarehub/verdantflare-app-music"
 LABEL org.opencontainers.image.title="VerdantFlare Music YuE2"
-LABEL org.opencontainers.image.version="0.1.0"
+LABEL org.opencontainers.image.version="0.1.1"
 LABEL org.opencontainers.image.licenses="CC-BY-NC-4.0"
 
 RUN apt-get update \
@@ -45,6 +45,8 @@ RUN python3.11 -m venv /opt/venv-worker \
         "einops>=0.8.0" \
         "mido>=1.3.2" \
         "pretty-midi>=0.2.10" \
+        "mir_eval==0.8.2" \
+        "tiktoken==0.12.0" \
         "librosa>=0.10.2" \
     && curl -fsSL "${HF_ENDPOINT}/m-a-p/YuE2-3B/resolve/main/${YUE2_WHL_NAME}" -o "/tmp/${YUE2_WHL_NAME}" \
     && /opt/venv-worker/bin/pip install --no-cache-dir --no-deps "/tmp/${YUE2_WHL_NAME}" \

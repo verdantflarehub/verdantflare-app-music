@@ -173,13 +173,24 @@ def run_transcribe(
         )
     else:
         import torch
-        from transformers import AutoModel
+        from transformers import AutoConfig, AutoModel
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         if device == "cuda":
             torch.cuda.reset_peak_memory_stats()
+        cfg = AutoConfig.from_pretrained(
+            str(model_dir),
+            trust_remote_code=True,
+            local_files_only=True,
+        )
+        local_mert = model_dir.parent / "MERT-v2-FullSong"
+        if local_mert.is_dir() and hasattr(cfg, "base_model_name_or_path"):
+            cfg.base_model_name_or_path = str(local_mert)
+            if hasattr(cfg, "base_model_revision"):
+                cfg.base_model_revision = None
         model = AutoModel.from_pretrained(
             str(model_dir),
+            config=cfg,
             trust_remote_code=True,
             local_files_only=True,
         ).eval().to(device)
