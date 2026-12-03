@@ -128,6 +128,46 @@ class ContentRatingStore:
     def __init__(self, db_path: Path, domain: str = "music") -> None:
         self.db_path = db_path
         self.domain = domain
+        self._cache_lock = threading.Lock()
+        self._cache_sig: tuple[int, int, int, int] | None = None
+        self._by_version: dict[str, dict[str, Any]] = {}
+        self._by_task: dict[str, dict[str, Any]] = {}
+
+    def _invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._cache_sig = None
+
+    def _db_signature(self) -> tuple[int, int, int, int]:
+        st = self.db_path.stat()
+        wal = Path(f"{self.db_path}-wal")
+        if wal.exists():
+            wst = wal.stat()
+            return (st.st_mtime_ns, st.st_size, wst.st_mtime_ns, wst.st_size)
+        return (st.st_mtime_ns, st.st_size, 0, 0)
+
+    def _load_cache(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        self.ensure_ready()
+        sig = self._db_signature()
+        with self._cache_lock:
+            if self._cache_sig == sig:
+                return self._by_version, self._by_task
+        by_ver: dict[str, dict[str, Any]] = {}
+        by_task: dict[str, dict[str, Any]] = {}
+        with self._get_conn() as conn:
+            rows = conn.execute("SELECT * FROM content_ratings ORDER BY rated_at DESC").fetchall()
+            for row in rows:
+                d = self._row_to_dict(row)
+                vid = d.get("version_id")
+                tid = d.get("task_id")
+                if vid:
+                    by_ver[vid] = d
+                if tid and tid not in by_task:
+                    by_task[tid] = d
+        with self._cache_lock:
+            self._cache_sig = sig
+            self._by_version = by_ver
+            self._by_task = by_task
+            return self._by_version, self._by_task
 
     def _get_conn(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,19 +225,12 @@ class ContentRatingStore:
         }
 
     def get(self, version_id: str | None = None, *, task_id: str | None = None) -> dict[str, Any]:
-        self.ensure_ready()
-        with self._get_conn() as conn:
-            row = None
-            if version_id:
-                row = conn.execute(
-                    "SELECT * FROM content_ratings WHERE version_id = ?", (version_id,)
-                ).fetchone()
-            if row is None and task_id:
-                row = conn.execute(
-                    "SELECT * FROM content_ratings WHERE task_id = ? ORDER BY rated_at DESC LIMIT 1",
-                    (task_id,),
-                ).fetchone()
-            return self._row_to_dict(row)
+        by_ver, by_task = self._load_cache()
+        if version_id and version_id in by_ver:
+            return dict(by_ver[version_id])
+        if task_id and task_id in by_task:
+            return dict(by_task[task_id])
+        return default_unrated_dict()
 
     def is_nsfw(self, version_id: str | None = None, *, task_id: str | None = None) -> bool:
         rec = self.get(version_id, task_id=task_id)
