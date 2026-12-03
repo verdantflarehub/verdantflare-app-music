@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import audioop
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from typing import Any
 import wave
 
@@ -135,8 +140,55 @@ class MusicDashboard:
         self.registry = registry
         self.tools_schema = tools_schema
         self.assets = assets if assets is not None else load_or_build_assets(__version__)
+        self._probe_lock = threading.Lock()
+        self._probe_cache: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        self._probe_until: float = 0.0
+        self._probe_refreshing: bool = False
+        self._probe_ttl_seconds = max(5.0, float(os.environ.get("MUSIC_PROBE_CACHE_TTL_SECONDS", "30")))
+        self._dashboard_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="music-dash")
 
-    def _probe_services(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    async def _run_dashboard(self, fn):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._dashboard_pool, fn)
+
+    def _refresh_probe_services_bg(self) -> None:
+        try:
+            fresh = self._probe_services_uncached()
+            with self._probe_lock:
+                self._probe_cache = fresh
+                self._probe_until = time.monotonic() + self._probe_ttl_seconds
+        except Exception:
+            with self._probe_lock:
+                self._probe_until = time.monotonic() + 5.0
+        finally:
+            with self._probe_lock:
+                self._probe_refreshing = False
+
+    def _probe_services(self, *, force: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        now = time.monotonic()
+        should_refresh = False
+        with self._probe_lock:
+            cached = self._probe_cache
+            if not force and cached is not None:
+                if now < self._probe_until:
+                    return cached
+                if not self._probe_refreshing:
+                    self._probe_refreshing = True
+                    should_refresh = True
+                if should_refresh:
+                    threading.Thread(
+                        target=self._refresh_probe_services_bg,
+                        name="music-probe-swr",
+                        daemon=True,
+                    ).start()
+                return cached
+        fresh = self._probe_services_uncached()
+        with self._probe_lock:
+            self._probe_cache = fresh
+            self._probe_until = time.monotonic() + self._probe_ttl_seconds
+        return fresh
+
+    def _probe_services_uncached(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         service_defs = [
             ("music3", "music-minimax-music3", self.executor.service_urls.music3, "resident", "MiniMax Music 3"),
             ("ace_step", "music-ace-step", self.executor.service_urls.music_editor, "on_demand", "ACE-Step 1.5"),
@@ -681,7 +733,7 @@ class MusicDashboard:
     async def handle_api_dashboard(self, request: Request) -> JSONResponse:
         include_nsfw = include_nsfw_from_headers(request.headers)
         tasks_store = self._active_tasks(request)
-        summary = await run_in_threadpool(
+        summary = await self._run_dashboard(
             lambda: self.build_Dashboard_Summary_For(tasks_store, include_nsfw=include_nsfw)
         )
         return _json_response(summary)
@@ -802,11 +854,11 @@ class MusicDashboard:
         return _json_response(res)
 
     async def handle_api_model_catalog(self, request: Request) -> JSONResponse:
-        catalog = await run_in_threadpool(self.build_model_catalog)
+        catalog = await self._run_dashboard(self.build_model_catalog)
         return _json_response(catalog)
 
     async def handle_api_mcp_status(self, request: Request) -> JSONResponse:
-        status = await run_in_threadpool(self.build_mcp_status)
+        status = await self._run_dashboard(self.build_mcp_status)
         return _json_response(status)
 
     async def handle_api_artifact_preview(self, request: Request) -> JSONResponse:

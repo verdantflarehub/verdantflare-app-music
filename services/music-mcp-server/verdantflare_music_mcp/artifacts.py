@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -60,6 +61,19 @@ def require_filename(filename: str) -> str:
     return value
 
 
+_READY_ROOTS_GUARD = threading.Lock()
+_READY_ARTIFACT_ROOTS: set[str] = set()
+_ARTIFACT_INIT_COUNT = 0
+
+
+def reset_ready_cache(root: Path | None = None) -> None:
+    with _READY_ROOTS_GUARD:
+        if root is None:
+            _READY_ARTIFACT_ROOTS.clear()
+        else:
+            _READY_ARTIFACT_ROOTS.discard(str(root.resolve()))
+
+
 class ArtifactStore:
     def __init__(self, root: Path, public_base_url: str | None = None) -> None:
         self.root = root.resolve()
@@ -72,9 +86,18 @@ class ArtifactStore:
         return cls(Path(os.environ.get("MUSIC_ARTIFACT_ROOT", "/data/projects")), base_url)
 
     def ensure_ready(self) -> None:
-        self.artifacts_root.mkdir(parents=True, exist_ok=True, mode=0o750)
-        if not self.artifacts_root.is_dir():
-            raise ArtifactError("artifact root is unavailable")
+        global _ARTIFACT_INIT_COUNT
+        key = str(self.artifacts_root.resolve())
+        if key in _READY_ARTIFACT_ROOTS and self.artifacts_root.is_dir():
+            return
+        with _READY_ROOTS_GUARD:
+            if key in _READY_ARTIFACT_ROOTS and self.artifacts_root.is_dir():
+                return
+            self.artifacts_root.mkdir(parents=True, exist_ok=True, mode=0o750)
+            if not self.artifacts_root.is_dir():
+                raise ArtifactError("artifact root is unavailable")
+            _READY_ARTIFACT_ROOTS.add(key)
+            _ARTIFACT_INIT_COUNT += 1
 
     def create(
         self,
