@@ -1,8 +1,6 @@
 package main
 
 import (
-	"log"
-	"net/http"
 	"os"
 
 	"github.com/verdantflarehub/verdantflare-app-music/internal/operatorcontrol"
@@ -19,13 +17,5 @@ func newRVCControlServer() *operatorcontrol.Server {
 }
 
 func main() {
-	srv := newRVCControlServer()
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	log.Printf("%s-control listening on %s (mode=%s, gpuCount=%d)", srv.Spec.AppID, addr, srv.Spec.ExecutionMode, srv.Spec.GPUCount)
-	if err := http.ListenAndServe(addr, srv); err != nil {
-		log.Fatal(err)
-	}
+	operatorcontrol.RunMain(newRVCControlServer())
 }

@@ -63,6 +63,8 @@ type ToolSpec struct {
 
 type OperatorSpec struct {
 	AppID           string
+	AppVersion      string
+	ServiceName     string
 	DisplayName     string
 	Subtitle        string
 	ExecutionMode   string // ModeOnDemandGPU, ModeResidentGPU, ModeResidentCPU
@@ -71,6 +73,24 @@ type OperatorSpec struct {
 	PriorityClass   string
 	DefaultReplicas int // 1 for uvr5 & rvc, 0 for music3/acestep/yue2
 	Tool            ToolSpec
+	Tools           []ToolSpec
+}
+
+func (s OperatorSpec) EffectiveServiceName() string {
+	if strings.TrimSpace(s.ServiceName) != "" {
+		return strings.TrimSpace(s.ServiceName)
+	}
+	return strings.TrimSpace(s.AppID) + "-control"
+}
+
+func (s OperatorSpec) EffectiveTools() []ToolSpec {
+	if len(s.Tools) > 0 {
+		return s.Tools
+	}
+	if strings.TrimSpace(s.Tool.Name) != "" {
+		return []ToolSpec{s.Tool}
+	}
+	return nil
 }
 
 type TaskRecord struct {
@@ -117,6 +137,9 @@ type LeaseClient interface {
 
 type Server struct {
 	Spec                OperatorSpec
+	AppVersion          string
+	StudioToken         string
+	Store               TaskStore
 	Runtime             RuntimeForwarder
 	Leases              LeaseClient
 	IsStopped           func(ctx context.Context) bool
@@ -133,6 +156,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
+		AppVersion:      "0.1.7",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -165,6 +189,7 @@ func Music3Spec() OperatorSpec {
 func AceStepSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-ace-step",
+		AppVersion:      "0.1.3",
 		DisplayName:     "Music ACE-Step 1.5",
 		Subtitle:        "条件音频局部区间重绘与对唱伴奏生成算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -203,6 +228,7 @@ func AceStepSpec() OperatorSpec {
 func UVR5Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-uvr5",
+		AppVersion:      "0.1.12",
 		DisplayName:     "Music UVR5 RoFormer",
 		Subtitle:        "伴奏与干声高保真分轨算子应用（常驻 1 副本占 1 卡，支持手动伸缩）。",
 		ExecutionMode:   ModeResidentGPU,
@@ -230,6 +256,7 @@ func UVR5Spec() OperatorSpec {
 func RVCSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-rvc",
+		AppVersion:      "0.2.6",
 		DisplayName:     "Music RVC v2",
 		Subtitle:        "干声音色转换与声学训练集预处理算子应用（CPU 常驻，零 GPU 租约开销）。",
 		ExecutionMode:   ModeResidentCPU,
@@ -268,6 +295,7 @@ func RVCSpec() OperatorSpec {
 func YuE2Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-yue2",
+		AppVersion:      "0.1.2",
 		DisplayName:     "Music YuE2",
 		Subtitle:        "总谱条件化翻唱编曲与导唱扒谱算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -308,44 +336,92 @@ func NewServer(spec OperatorSpec) *Server {
 	}
 }
 
+func (s *Server) EffectiveAppVersion() string {
+	if v := strings.TrimSpace(s.AppVersion); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("VF_APP_VERSION")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(s.Spec.AppVersion); v != "" {
+		return v
+	}
+	return "0.2.1"
+}
+
+func (s *Server) InitStoreFromEnv(ctx context.Context) error {
+	if s.Store != nil {
+		return nil
+	}
+	pgStore, configured, err := OpenPostgresTaskStoreFromEnv(ctx, s.Spec.AppID, os.Getenv)
+	if err != nil {
+		return err
+	}
+	if configured && pgStore != nil {
+		s.Store = pgStore
+	}
+	return nil
+}
+
+func (s *Server) Close() {
+	if s != nil && s.Store != nil {
+		s.Store.Close()
+	}
+}
+
+func contextPlaceholder() context.Context { return context.Background() }
+func withShortTimeout(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d)
+}
+
+func (s *Server) renderDashboardHTML() string {
+	leaseSummary := "按需申请 1 卡"
+	resSummary := "空闲自动释放显存"
+	modeSummary := "按需冷启"
+	switch s.Spec.ExecutionMode {
+	case ModeResidentCPU:
+		leaseSummary = "纯 CPU 运行 (0 GPU 租约)"
+		resSummary = "不占用 GPU 显存账本"
+		modeSummary = "CPU 常驻 (1 副本)"
+	case ModeResidentGPU:
+		leaseSummary = "常驻 1 卡租约"
+		resSummary = "默认保持 1 副本热态在线"
+		modeSummary = "GPU 常驻 (支持手动缩零)"
+	default:
+		if s.Spec.GPUCount == 2 {
+			leaseSummary = "双物理卡 (2 GPU)"
+			resSummary = "支持本机双卡与成都跨集群桥接"
+		}
+	}
+	normalized := strings.ReplaceAll(embeddedDashboardHTML, "\r\n", "\n")
+	return strings.NewReplacer(
+		"{{TITLE}}", s.Spec.DisplayName,
+		"{{SUBTITLE}}", s.Spec.Subtitle,
+		"{{APP_ID}}", s.Spec.AppID,
+		"{{LEASE_SUMMARY}}", leaseSummary,
+		"{{RESIDENCY_SUMMARY}}", resSummary,
+		"{{MODE_SUMMARY}}", modeSummary,
+	).Replace(normalized)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":          "ok",
 			"appId":           s.Spec.AppID,
+			"version":         s.EffectiveAppVersion(),
 			"executionMode":   s.Spec.ExecutionMode,
 			"gpuCount":        s.Spec.GPUCount,
 			"defaultReplicas": s.Spec.DefaultReplicas,
 		})
 		return
 	}
+	if r.URL.Path == StudioDeclarationPath || r.URL.Path == StudioAssetIndexPath || strings.HasPrefix(r.URL.Path, StudioAssetPathPrefix) {
+		s.handleStudio(w, r)
+		return
+	}
 	if r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/dashboard") {
-		leaseSummary := "按需申请 1 卡"
-		resSummary := "空闲自动释放显存"
-		modeSummary := "按需冷启"
-		switch s.Spec.ExecutionMode {
-		case ModeResidentCPU:
-			leaseSummary = "纯 CPU 运行 (0 GPU 租约)"
-			resSummary = "不占用 GPU 显存账本"
-			modeSummary = "CPU 常驻 (1 副本)"
-		case ModeResidentGPU:
-			leaseSummary = "常驻 1 卡租约"
-			resSummary = "默认保持 1 副本热态在线"
-			modeSummary = "GPU 常驻 (支持手动缩零)"
-		default:
-			if s.Spec.GPUCount == 2 {
-				leaseSummary = "双物理卡 (2 GPU)"
-				resSummary = "支持本机双卡与成都跨集群桥接"
-			}
-		}
-		html := strings.NewReplacer(
-			"{{TITLE}}", s.Spec.DisplayName,
-			"{{SUBTITLE}}", s.Spec.Subtitle,
-			"{{APP_ID}}", s.Spec.AppID,
-			"{{LEASE_SUMMARY}}", leaseSummary,
-			"{{RESIDENCY_SUMMARY}}", resSummary,
-			"{{MODE_SUMMARY}}", modeSummary,
-		).Replace(embeddedDashboardHTML)
+		html := s.renderDashboardHTML()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, html)
@@ -372,8 +448,16 @@ func (s *Server) handleEngine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := strings.TrimPrefix(r.URL.Path, "/api/v1/engine/")
+	querySub := sub
+	if strings.HasPrefix(sub, "logs/") {
+		container := strings.TrimPrefix(sub, "logs/")
+		sub = "logs"
+		querySub = "logs?container=" + container
+	} else if r.URL.RawQuery != "" {
+		querySub = sub + "?" + r.URL.RawQuery
+	}
 	if r.Method != http.MethodGet {
-		if !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-App-Manage")), "true") {
+		if !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-App-Manage")), "true") && !s.hasValidStudioBearer(r) {
 			writeErr(w, http.StatusForbidden, "PERMISSION_DENIED", "app:manage required")
 			return
 		}
@@ -420,10 +504,6 @@ func (s *Server) handleEngine(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	querySub := sub
-	if r.URL.RawQuery != "" {
-		querySub = sub + "?" + r.URL.RawQuery
-	}
 	status, resp, err := s.Runtime.Forward(r.Context(), r.Method, querySub, body)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "RUNTIME_UNAVAILABLE", err.Error())
@@ -460,7 +540,12 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/tasks" && r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]any{"items": s.listTasks(orgID, projectID)})
+		items, err := s.listTasks(r.Context(), orgID, projectID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
 	}
 	if r.URL.Path == "/api/v1/tasks" && r.Method == http.MethodPost {
@@ -494,7 +579,11 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && r.Method == http.MethodGet {
 		taskID := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
-		rec, ok := s.getTask(orgID, taskID)
+		rec, ok, err := s.getTask(r.Context(), orgID, taskID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+			return
+		}
 		if !ok {
 			writeErr(w, http.StatusNotFound, "NOT_FOUND", "task not found")
 			return
@@ -524,7 +613,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			"result": map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": s.Spec.AppID + "-control", "version": "0.2.0"},
+				"serverInfo":      map[string]any{"name": s.Spec.EffectiveServiceName(), "version": s.EffectiveAppVersion()},
 			},
 		})
 	case "tools/list":
@@ -610,13 +699,55 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectID, idemKey string, params map[string]any) (TaskRecord, bool, error) {
 	digest := computeDigest(params)
+	buildRecord := func(seq int64) TaskRecord {
+		now := time.Now().UTC().Format(time.RFC3339)
+		return TaskRecord{
+			TaskID:         s.Spec.AppID + "-" + time.Now().UTC().Format("20060102150405") + "-" + string(rune('a'+int(seq%26))),
+			AppID:          s.Spec.AppID,
+			Source:         source,
+			UserID:         userID,
+			OrganizationID: orgID,
+			ProjectID:      projectID,
+			IdempotencyKey: idemKey,
+			ParamsDigest:   digest,
+			Status:         "queued",
+			GPUCount:       s.Spec.GPUCount,
+			Params:         params,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+	}
+
+	if s.Store != nil {
+		rec, replayed, err := s.Store.CreateOrReplay(ctx, buildRecord, orgID, projectID, idemKey, digest)
+		if err != nil || replayed {
+			return rec, replayed, err
+		}
+		route, gpuUsed, result, execErr := s.executeOperatorTask(ctx, rec)
+		rec.ExecutionRoute = route
+		rec.GPUCount = gpuUsed
+		if execErr != nil {
+			rec.Status = "failed"
+			rec.Result = map[string]any{"error": execErr.Error()}
+		} else if result != nil {
+			rec.Status = "succeeded"
+			rec.Result = result
+		}
+		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		_ = s.Store.Update(ctx, rec)
+		if execErr != nil {
+			return rec, false, errors.New("EXECUTION_ERROR:" + execErr.Error())
+		}
+		return rec, false, nil
+	}
+
 	s.mu.Lock()
 	if idemKey != "" {
 		for _, t := range s.tasks {
 			if t.OrganizationID == orgID && t.ProjectID == projectID && t.IdempotencyKey == idemKey {
 				if t.ParamsDigest != digest {
 					s.mu.Unlock()
-					return TaskRecord{}, false, errors.New("idempotency key reused with different parameters")
+					return TaskRecord{}, false, ErrIdempotencyConflict
 				}
 				s.mu.Unlock()
 				return t, true, nil
@@ -624,22 +755,7 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 		}
 	}
 	s.seq++
-	now := time.Now().UTC().Format(time.RFC3339)
-	rec := TaskRecord{
-		TaskID:         s.Spec.AppID + "-" + time.Now().UTC().Format("20060102150405") + "-" + string(rune('a'+s.seq%26)),
-		AppID:          s.Spec.AppID,
-		Source:         source,
-		UserID:         userID,
-		OrganizationID: orgID,
-		ProjectID:      projectID,
-		IdempotencyKey: idemKey,
-		ParamsDigest:   digest,
-		Status:         "queued",
-		GPUCount:       s.Spec.GPUCount,
-		Params:         params,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
+	rec := buildRecord(int64(s.seq))
 	s.tasks = append(s.tasks, rec)
 	idx := len(s.tasks) - 1
 	s.mu.Unlock()
@@ -802,7 +918,10 @@ func (s *Server) invokeMusic3Endpoint(ctx context.Context, baseURL string, param
 	}, nil
 }
 
-func (s *Server) listTasks(orgID, projectID string) []TaskRecord {
+func (s *Server) listTasks(ctx context.Context, orgID, projectID string) ([]TaskRecord, error) {
+	if s.Store != nil {
+		return s.Store.List(ctx, orgID, projectID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]TaskRecord, 0)
@@ -816,18 +935,21 @@ func (s *Server) listTasks(orgID, projectID string) []TaskRecord {
 		}
 		out = append(out, t)
 	}
-	return out
+	return out, nil
 }
 
-func (s *Server) getTask(orgID, taskID string) (TaskRecord, bool) {
+func (s *Server) getTask(ctx context.Context, orgID, taskID string) (TaskRecord, bool, error) {
+	if s.Store != nil {
+		return s.Store.Get(ctx, orgID, taskID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, t := range s.tasks {
 		if t.OrganizationID == orgID && t.TaskID == taskID {
-			return t, true
+			return t, true, nil
 		}
 	}
-	return TaskRecord{}, false
+	return TaskRecord{}, false, nil
 }
 
 type HTTPRuntimeForwarder struct {
@@ -901,7 +1023,7 @@ func computeDigest(params map[string]any) string {
 }
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]any{"errorCode": code, "message": msg})
+	writeJSON(w, status, map[string]any{"code": code, "errorCode": code, "message": msg})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

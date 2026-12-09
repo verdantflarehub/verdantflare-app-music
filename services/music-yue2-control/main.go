@@ -1,8 +1,6 @@
 package main
 
 import (
-	"log"
-	"net/http"
 	"os"
 
 	"github.com/verdantflarehub/verdantflare-app-music/internal/operatorcontrol"
@@ -19,13 +17,5 @@ func newYuE2ControlServer() *operatorcontrol.Server {
 }
 
 func main() {
-	srv := newYuE2ControlServer()
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	log.Printf("%s-control listening on %s", srv.Spec.AppID, addr)
-	if err := http.ListenAndServe(addr, srv); err != nil {
-		log.Fatal(err)
-	}
+	operatorcontrol.RunMain(newYuE2ControlServer())
 }

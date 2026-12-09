@@ -1,8 +1,6 @@
 package main
 
 import (
-	"log"
-	"net/http"
 	"os"
 
 	"github.com/verdantflarehub/verdantflare-app-music/internal/operatorcontrol"
@@ -20,13 +18,5 @@ func newMusic3ControlServer() *operatorcontrol.Server {
 }
 
 func main() {
-	srv := newMusic3ControlServer()
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	log.Printf("%s-control listening on %s (gpuCount=%d)", srv.Spec.AppID, addr, srv.Spec.GPUCount)
-	if err := http.ListenAndServe(addr, srv); err != nil {
-		log.Fatal(err)
-	}
+	operatorcontrol.RunMain(newMusic3ControlServer())
 }
