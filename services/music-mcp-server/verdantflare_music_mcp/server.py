@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import hmac
+import json
 import os
 import threading
 import time
 from typing import Any
+import uuid
 
 from mcp import types
 from mcp.server.mcpserver import MCPServer
@@ -80,8 +83,85 @@ def _gpu_idle_loop() -> None:
             pass
 
 
+if os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip():
+    executor.gpu.enabled = False
+    if hasattr(executor, "scheduler") and hasattr(executor.scheduler, "enabled"):
+        executor.scheduler.enabled = False
+
 if executor.gpu.enabled:
     threading.Thread(target=_gpu_idle_loop, name="music-gpu-idle", daemon=True).start()
+
+MUSIC_CALLER: ContextVar[dict[str, str] | None] = ContextVar("music_verified_caller", default=None)
+
+
+def _forward_music_operator(
+    operator_mcp_url: str,
+    canonical_tool: str,
+    operator_app_id: str,
+    arguments: dict[str, Any],
+    *,
+    project_id: str,
+    request_id: str | None = None,
+) -> types.CallToolResult:
+    """D4 controlled forwarding alias helper: forwards to independent Music operator MCP without local queue or K8s/GPU lease."""
+    import urllib.error
+    import urllib.request
+
+    eff_req_id = (request_id or "").strip() or uuid.uuid4().hex
+    rpc_payload = json.dumps({
+        "jsonrpc": "2.0",
+        "id": eff_req_id,
+        "method": "tools/call",
+        "params": {
+            "name": canonical_tool,
+            "arguments": {**arguments, "request_id": eff_req_id},
+        },
+    }).encode("utf-8")
+
+    headers: dict[str, str] = {"Content-Type": "application/json", "X-Project-Id": project_id}
+    caller = MUSIC_CALLER.get()
+    if isinstance(caller, dict):
+        if caller.get("user_id"):
+            headers["X-User-Id"] = caller["user_id"]
+        if caller.get("organization_id"):
+            headers["X-Organization-Id"] = caller["organization_id"]
+        if caller.get("request_id"):
+            headers["X-Request-Id"] = caller["request_id"]
+
+    req = urllib.request.Request(operator_mcp_url, data=rpc_payload, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            status_code = resp.status
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        status_code = exc.code
+        raw_err = exc.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw_err)
+        except Exception:
+            body = {"error": {"message": raw_err or "APP_STOPPED"}}
+
+    if status_code >= 400 or "error" in body:
+        err_obj = body.get("error")
+        err_msg = (err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "")) or f"operator error ({status_code})"
+        payload = {
+            "error": err_msg,
+            "error_code": "APP_STOPPED" if "APP_STOPPED" in err_msg else "OPERATOR_ERROR",
+            "deprecated_alias": True,
+            "canonical_tool": canonical_tool,
+            "operator_app_id": operator_app_id,
+        }
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+            structuredContent=payload,
+            isError=True,
+        )
+
+    res = dict(body.get("result") or {})
+    res["deprecated_alias"] = True
+    res["canonical_tool"] = canonical_tool
+    res["operator_app_id"] = operator_app_id
+    return structured_result(res)
 
 
 def _emit_artifact_result(
@@ -175,6 +255,24 @@ def music_generate(
     max_duration_seconds: float = 200.0,
 ) -> types.CallToolResult:
     """Generate one approved Music3 candidate and preserve its natural ending within the duration cap."""
+    op_url = os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        prefer_bridge = os.environ.get("MUSIC3_CHENGDU_BRIDGE_ENABLED", "").strip().lower() == "true"
+        return _forward_music_operator(
+            op_url,
+            "music3.generate",
+            "music-minimax-music3",
+            {
+                "project_id": project_id,
+                "lyrics": lyrics,
+                "instructions": instructions,
+                "candidate_number": candidate_number,
+                "seed": seed,
+                "max_duration_seconds": max_duration_seconds,
+                **({"prefer_chengdu_bridge": True} if prefer_bridge else {}),
+            },
+            project_id=project_id,
+        )
     records = executor.generate(
         project_id=project_id,
         lyrics=lyrics,
@@ -229,6 +327,21 @@ def duet_instrumental(
     resume_task_asset_id: str | None = None,
 ) -> types.CallToolResult:
     """Generate an instrumental on the approved duet timeline with ACE-Step base."""
+    op_url = os.environ.get("ACESTEP_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "acestep.generate",
+            "music-ace-step",
+            {
+                "project_id": project_id,
+                "mode": "duet_instrumental",
+                "plan_asset_id": plan_asset_id,
+                "instructions": "duet_instrumental",
+                "seed": seed,
+            },
+            project_id=project_id,
+        )
     records = executor.duet_instrumental(
         project_id=project_id,
         plan_asset_id=plan_asset_id,
@@ -253,6 +366,22 @@ def duet_vocal(
     resume_task_asset_id: str | None = None,
 ) -> types.CallToolResult:
     """Generate one independent female or male vocal layer over the duet instrumental."""
+    op_url = os.environ.get("ACESTEP_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "acestep.generate",
+            "music-ace-step",
+            {
+                "project_id": project_id,
+                "mode": "duet_vocal",
+                "plan_asset_id": plan_asset_id,
+                "audio_asset_id": instrumental_asset_id,
+                "instructions": f"duet_vocal:{voice}",
+                "seed": seed,
+            },
+            project_id=project_id,
+        )
     records = executor.duet_vocal(
         project_id=project_id,
         plan_asset_id=plan_asset_id,
@@ -314,6 +443,28 @@ def music_redraw(
     vocal_language: str = "unknown",
 ) -> types.CallToolResult:
     """Replace one bounded region through a configured conditioned-audio editor and return a full-song WAV."""
+    op_url = os.environ.get("ACESTEP_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "acestep.generate",
+            "music-ace-step",
+            {
+                "project_id": project_id,
+                "mode": "repaint",
+                "audio_asset_id": audio_asset_id,
+                "start_seconds": start_seconds,
+                "end_seconds": end_seconds,
+                "instructions": instructions,
+                "lyrics": lyrics,
+                "seed": seed,
+                "crossfade_seconds": crossfade_seconds,
+                "preservation_mode": preservation_mode,
+                "edit_strength": edit_strength,
+                "vocal_language": vocal_language,
+            },
+            project_id=project_id,
+        )
     records = executor.redraw(
         project_id=project_id,
         audio_asset_id=audio_asset_id,
@@ -392,6 +543,26 @@ def music_cover_from_score(
     seed: int = 831001,
 ) -> types.CallToolResult:
     """Generate a score-conditioned cover candidate Demo_Cover_1.wav from score.reviewed.json."""
+    op_url = os.environ.get("YUE2_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "yue2.generate",
+            "music-yue2",
+            {
+                "project_id": project_id,
+                "score_asset_id": score_asset_id,
+                "lyrics": lyrics,
+                "instructions": instructions,
+                "vocal_language": vocal_language,
+                "cot": cot,
+                "voice_prefix_asset_id": voice_prefix_asset_id,
+                "max_duration_seconds": max_duration_seconds,
+                "seed": seed,
+            },
+            project_id=project_id,
+            request_id=request_id,
+        )
     result = _score_cover.cover_from_score(
         executor,
         project_id=project_id,
@@ -411,6 +582,15 @@ def music_cover_from_score(
 @mcp.tool(name="stems.separate")
 def stems_separate(project_id: str, audio_asset_id: str) -> types.CallToolResult:
     """Separate a persisted project audio artifact into instrumental and dry vocal artifacts."""
+    op_url = os.environ.get("UVR5_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "uvr5.separate",
+            "music-uvr5",
+            {"project_id": project_id, "audio_asset_id": audio_asset_id},
+            project_id=project_id,
+        )
     records = executor.separate_stems(project_id=project_id, audio_asset_id=audio_asset_id)
     return _emit_artifact_result(
         project_id,
@@ -429,6 +609,22 @@ def voice_train(
     batch_size: int = 4,
 ) -> types.CallToolResult:
     """Train a new RVC model from an authorized recording artifact and persist its package outputs."""
+    op_url = os.environ.get("RVC_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "rvc.convert",
+            "music-rvc",
+            {
+                "project_id": project_id,
+                "action": "train",
+                "audio_asset_id": audio_asset_id,
+                "model_id": model_id,
+                "epochs": epochs,
+                "batch_size": batch_size,
+            },
+            project_id=project_id,
+        )
     records = executor.train_voice(
         project_id=project_id,
         audio_asset_id=audio_asset_id,
@@ -447,6 +643,15 @@ def voice_train(
 @mcp.tool(name="voice.prepare")
 def voice_prepare(project_id: str, audio_asset_ids: list[str]) -> types.CallToolResult:
     """Prepare 1-20 authorized recordings as deterministic RVC training material for human review."""
+    op_url = os.environ.get("RVC_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "rvc.convert",
+            "music-rvc",
+            {"project_id": project_id, "action": "prepare", "audio_asset_ids": audio_asset_ids},
+            project_id=project_id,
+        )
     records = executor.prepare_voice(project_id=project_id, audio_asset_ids=audio_asset_ids)
     return _emit_artifact_result(
         project_id,
@@ -469,6 +674,26 @@ def voice_convert(
     protect: float = 0.33,
 ) -> types.CallToolResult:
     """Convert a dry vocal artifact with an installed approved RVC model and explicit quality controls."""
+    op_url = os.environ.get("RVC_OPERATOR_MCP_URL", "").strip()
+    if op_url:
+        return _forward_music_operator(
+            op_url,
+            "rvc.convert",
+            "music-rvc",
+            {
+                "project_id": project_id,
+                "action": "convert",
+                "audio_asset_id": audio_asset_id,
+                "model_id": model_id,
+                "pitch_shift": pitch_shift,
+                "f0_method": f0_method,
+                "index_rate": index_rate,
+                "filter_radius": filter_radius,
+                "rms_mix_rate": rms_mix_rate,
+                "protect": protect,
+            },
+            project_id=project_id,
+        )
     records = executor.convert_voice(
         project_id=project_id,
         audio_asset_id=audio_asset_id,
@@ -908,7 +1133,15 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         expected = f"Bearer {effective_token}"
         if not hmac.compare_digest(authorization, expected):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return await call_next(request)
+        tok = MUSIC_CALLER.set({
+            "user_id": request.headers.get("x-user-id", "").strip(),
+            "organization_id": request.headers.get("x-organization-id", "").strip(),
+            "request_id": request.headers.get("x-request-id", "").strip(),
+        })
+        try:
+            return await call_next(request)
+        finally:
+            MUSIC_CALLER.reset(tok)
 
 
 @contextlib.asynccontextmanager
