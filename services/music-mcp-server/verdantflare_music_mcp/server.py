@@ -1108,12 +1108,8 @@ async def internal_mark_rating(request: Request) -> JSONResponse:
 
 class BearerAuthMiddleware(BaseHTTPMiddleware):
     PUBLIC_INTERNAL_PREFIXES = (
-        "/internal/dashboard",
-        "/music/internal/dashboard",
         "/dashboard",
         "/music/dashboard",
-        "/api/",
-        "/music/api/",
     )
 
     def __init__(self, app: Starlette, token: str | None = None) -> None:

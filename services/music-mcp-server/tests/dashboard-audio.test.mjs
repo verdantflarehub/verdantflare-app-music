@@ -22,3 +22,44 @@ test('failed preview stays failed and retry can recover',async()=>{
  let fail=true;const {ctx,audio,get}=setup(async()=>{if(fail)throw Error('offline');return {data_url:'data:audio/wav;base64,AA=='}});
  await ctx.toggleAudioPlayback();assert.match(get('#playerStatusText').textContent,/加载失败.*offline/);assert.equal(audio.src,'');fail=false;await ctx.toggleAudioPlayback();assert.equal(audio.paused,false);
 });
+test('model cards render open-operator button only for 5 local operators and omit stable-whisper & Pedalboard',async()=>{
+ const calls=[];
+ let clickHandler=null;
+ const nodes=new Map();
+ const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',value:'',hidden:false,style:{},dataset:{},addEventListener(){}});return nodes.get(id)};
+ const ctx={
+  window:{$wujie:{props:{appSDK:{capabilities:{call:async(cap,payload)=>{calls.push({cap,payload})}},app:{request:async()=>({})}},dashboardHost:{ready(){},resize(){}}}},addEventListener(){},matchMedia:()=>({matches:false})},
+  document:{
+   documentElement:{dataset:{},scrollHeight:500},
+   body:{dataset:{},scrollHeight:500},
+   visibilityState:'visible',
+   querySelector:get,
+   querySelectorAll:()=>[],
+   addEventListener(ev,fn){if(ev==='click')clickHandler=fn;}
+  },
+  location:{hash:'#models'},
+  setInterval:()=>1,
+  clearInterval(){},
+  setTimeout:()=>1,
+  requestAnimationFrame:fn=>fn(),
+ };
+ vm.createContext(ctx);
+ vm.runInContext(src.slice(0,src.indexOf('// Initialize'))+'\nglobalThis.__renderModels=renderModelsSection;',ctx);
+ ctx.__renderModels();
+ const html=get('#modelChannelSections').innerHTML;
+ const buttons=[...html.matchAll(/data-open-operator="([^"]+)"/g)].map(m=>m[1]);
+ assert.deepEqual(buttons,['music-minimax-music3','music-ace-step','music-yue2','music-uvr5','music-rvc']);
+ assert.match(html,/data-model-id="local-whisper-small"[\s\S]*?<\/article>/);
+ const whisperCard=html.match(/<article[^>]*data-model-id="local-whisper-small"[\s\S]*?<\/article>/)[0];
+ const pedalCard=html.match(/<article[^>]*data-model-id="local-pedalboard-mixer"[\s\S]*?<\/article>/)[0];
+ assert.ok(!whisperCard.includes('data-open-operator'),'stable-whisper must NOT render open-operator button');
+ assert.ok(!pedalCard.includes('data-open-operator'),'Pedalboard + Production DSP must NOT render open-operator button');
+ assert.ok(!/\bpod\b/i.test(html),'zero pod metrics allowed on page');
+ for(const appId of buttons){
+  const prev=calls.length;
+  await clickHandler({preventDefault(){},stopPropagation(){},target:{closest:sel=>sel==='[data-open-operator]'?{dataset:{openOperator:appId}}:null}});
+  assert.equal(calls.length,prev+1);
+  assert.equal(calls[calls.length-1].cap,'navigation.openApp');
+  assert.equal(JSON.stringify(calls[calls.length-1].payload),JSON.stringify({appId,path:'/'}));
+ }
+});

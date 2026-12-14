@@ -75,6 +75,25 @@ const DEFAULT_MODELS = [
     voices: [],
   },
   {
+    id: "local-yue2-score-cover",
+    channel: "本地",
+    biz: "曲谱翻唱",
+    title: "YuE2-3B + SheetSage2",
+    modelId: "yue2-3b-sheetsage2",
+    license: "CC-BY-NC-4.0",
+    status: "on_demand",
+    desc: "先通过 SheetSage2 提取可编辑主旋律与和弦曲谱，审核固化后再由 YuE2-3B + YuE2-Vae 按新编曲风格与歌词重新演绎，输出 48kHz / 24-bit WAV（CC-BY-NC-4.0 非商业许可）。",
+    specLine: "48kHz / 24-bit WAV · 曲谱约束重编 · CC-BY-NC-4.0",
+    caps: ["SCORE · 自动扒谱", "COVER · 曲谱约束重编"],
+    refQuota: "music.transcribe_score 接收 1 轨音频 / music.cover_from_score 接收 score.reviewed.json + 可选 30s 干声前缀",
+    maxSize: "≤ 50MB",
+    outputSpecs: ["48kHz", "24-bit", "WAV"],
+    tools: ["music.transcribe_score", "music.register_score", "music.cover_from_score"],
+    teamScope: "符号曲谱提取与审核门禁、纯钢琴等跨风格曲谱约束翻唱重编 · 48kHz / 24-bit WAV",
+    vendorScope: "M-A-P SheetSage2 + YuE2-3B + YuE2-Vae (CC-BY-NC-4.0 非商业许可)",
+    voices: [],
+  },
+  {
     id: "local-uvr5-roformer",
     channel: "本地",
     biz: "分轨分离",
@@ -162,6 +181,34 @@ const DEFAULT_MODELS = [
 
 const DEFAULT_MODEL_BY_ID = new Map(DEFAULT_MODELS.map((m) => [m.id, m]));
 DEFAULT_MODEL_BY_ID.set("local-minimax-music-3", DEFAULT_MODELS[0]);
+
+const OPERATOR_APP_BY_MODEL = Object.freeze({
+  "local-minimax-music3": "music-minimax-music3",
+  "local-minimax-music-3": "music-minimax-music3",
+  "minimax-music-3-omni-local": "music-minimax-music3",
+  "minimax-music3": "music-minimax-music3",
+  "local-ace-step-15": "music-ace-step",
+  "acestep-v15-base-local": "music-ace-step",
+  "ace-step-v1-5": "music-ace-step",
+  "local-uvr5-roformer": "music-uvr5",
+  "mel-band-roformer-big-beta4": "music-uvr5",
+  "uvr5-melband-roformer": "music-uvr5",
+  "local-rvc-v2": "music-rvc",
+  "rvc-v2-hubert-rmvpe-40k": "music-rvc",
+  "rvc-v2-voice-conversion": "music-rvc",
+  "local-yue2-score-cover": "music-yue2",
+  "yue2-3b-sheetsage2": "music-yue2",
+});
+
+function resolveOperatorAppId(m) {
+  if (!m || typeof m !== "object") return null;
+  for (const key of [m.id, m.modelId, m.model_id]) {
+    if (typeof key === "string" && Object.prototype.hasOwnProperty.call(OPERATOR_APP_BY_MODEL, key)) {
+      return OPERATOR_APP_BY_MODEL[key];
+    }
+  }
+  return null;
+}
 
 function enrichModel(raw) {
   const fallback = DEFAULT_MODEL_BY_ID.get(raw.id) || {};
@@ -685,6 +732,7 @@ function renderTaskSection() {
 // 零冗余模型服务卡片：按渠道分组后卡片内绝不重复出现渠道名称，也绝不放置“查看”按钮
 function renderModelCardHtml(m) {
   const statusVal = String(m.status || "ready").toLowerCase();
+  const operatorAppId = resolveOperatorAppId(m);
   const statusLabel =
     statusVal === "ready"
       ? "● Ready"
@@ -715,7 +763,7 @@ function renderModelCardHtml(m) {
       : "";
 
   return `
-    <article class="resource-card" data-model-status="${esc(statusVal)}">
+    <article class="resource-card" data-model-id="${esc(m.id || m.modelId || "")}" data-model-status="${esc(statusVal)}">
       <div class="resource-head">
         <div>
           <span class="model-biz-label">${esc(m.biz)}</span>
@@ -735,8 +783,11 @@ function renderModelCardHtml(m) {
         <div>单次任务最大容量：<strong>${esc(m.maxSize)}</strong> · 关联工具：${(m.tools || []).map((t) => `<code>${esc(t)}</code>`).join(" / ")}</div>
         ${voicesHtml}
       </div>
-      <div class="tags tabular-nums" style="margin-top:auto;">
-        ${(m.outputSpecs || []).map((s) => `<span>${esc(s)}</span>`).join("")}
+      <div class="model-foot">
+        <div class="tags tabular-nums">
+          ${(m.outputSpecs || []).map((s) => `<span>${esc(s)}</span>`).join("")}
+        </div>
+        ${operatorAppId ? `<button type="button" class="btn-open-operator" data-open-operator="${esc(operatorAppId)}">打开算子 ↗</button>` : ""}
       </div>
     </article>
   `;
@@ -1497,6 +1548,19 @@ document.addEventListener("click", async (e) => {
   }
 
   closeAllTaskMenus();
+
+  const openOperatorBtn = e.target.closest("[data-open-operator]");
+  if (openOperatorBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const appId = openOperatorBtn.dataset.openOperator;
+    if (appId && sdk?.capabilities?.call) {
+      try {
+        await sdk.capabilities.call("navigation.openApp", { appId, path: "/" });
+      } catch {}
+    }
+    return;
+  }
 
   const tabLink = e.target.closest(".app-tab[data-tab]");
   if (tabLink) {

@@ -92,6 +92,14 @@ class DashboardAndTasksTest(unittest.TestCase):
             self.assertIn("music.instrument_render", mjs_str)
             self.assertIn("mix.render", mjs_str)
             self.assertIn("data-status-badge", mjs_str)
+            self.assertIn("data-open-operator", mjs_str)
+            self.assertIn("navigation.openApp", mjs_str)
+            self.assertIn("music-minimax-music3", mjs_str)
+            self.assertIn("music-ace-step", mjs_str)
+            self.assertIn("music-uvr5", mjs_str)
+            self.assertIn("music-rvc", mjs_str)
+            self.assertIn("music-yue2", mjs_str)
+            self.assertIn("打开算子", mjs_str)
             self.assertNotIn("higgsfield-minimax-music-3", mjs_str)
             self.assertNotIn("higgsfield-suno-v4-5", mjs_str)
             self.assertNotIn("faster-whisper-small-align", mjs_str)
@@ -141,22 +149,49 @@ class DashboardAndTasksTest(unittest.TestCase):
             test_app = Starlette(routes=dash.routes())
             test_app.add_middleware(server.BearerAuthMiddleware, token="secret-token")
 
+            auth_headers = {"Authorization": "Bearer secret-token"}
+            forged_headers = {
+                "X-User-Id": "forged-user",
+                "X-Organization-Id": "forged-org",
+                "X-Request-Id": "forged-req",
+            }
+
             with TestClient(test_app) as client:
-                # 1. Internal declaration & index accessible without Bearer token (Studio RegisteredSource)
-                decl_resp = client.get("/internal/dashboard-declaration")
+                # 0. A03 Option A: In-cluster unauthenticated calls to /internal/dashboard* and /api/* MUST return 401
+                seed_task_id = synced[0]["task_id"]
+                for protected_path in (
+                    "/internal/dashboard-declaration",
+                    "/music/internal/dashboard-declaration",
+                    "/internal/dashboard-index",
+                    "/internal/dashboard/index.html",
+                    "/api/dashboard",
+                    "/api/tasks",
+                    "/music/api/tasks",
+                    f"/api/tasks/{seed_task_id}",
+                    "/api/model-catalog",
+                    "/api/mcp/status",
+                    f"/api/artifacts/{rec.artifact_id}/preview",
+                    f"/api/artifacts/{rec.artifact_id}/chunk/0",
+                ):
+                    self.assertEqual(client.get(protected_path).status_code, 401, protected_path)
+                    self.assertEqual(client.get(protected_path, headers=forged_headers).status_code, 401, protected_path)
+                self.assertEqual(client.post(f"/api/tasks/{seed_task_id}/delete", json={}).status_code, 401)
+
+                # 1. Internal declaration & index accessible with Studio Bearer token
+                decl_resp = client.get("/internal/dashboard-declaration", headers=auth_headers)
                 self.assertEqual(decl_resp.status_code, 200)
                 self.assertEqual(decl_resp.json()["appId"], "music-mcp")
 
-                idx_resp = client.get("/internal/dashboard-index")
+                idx_resp = client.get("/internal/dashboard-index", headers=auth_headers)
                 self.assertEqual(idx_resp.status_code, 200)
                 self.assertIn("index.html", idx_resp.json()["files"])
 
-                entry_resp = client.get("/internal/dashboard/index.html")
+                entry_resp = client.get("/internal/dashboard/index.html", headers=auth_headers)
                 self.assertEqual(entry_resp.status_code, 200)
                 self.assertIn("Music MCP", entry_resp.text)
 
                 # 2. Dashboard summary API
-                dash_resp = client.get("/api/dashboard")
+                dash_resp = client.get("/api/dashboard", headers=auth_headers)
                 self.assertEqual(dash_resp.status_code, 200)
                 dash_json = dash_resp.json()
                 self.assertEqual(dash_json["app_version"], __version__)
@@ -165,12 +200,13 @@ class DashboardAndTasksTest(unittest.TestCase):
                 task_id = dash_json["tasks"][0]["task_id"]
 
                 # 3. Task detail & title rename persistence
-                detail_resp = client.get(f"/api/tasks/{task_id}")
+                detail_resp = client.get(f"/api/tasks/{task_id}", headers=auth_headers)
                 self.assertEqual(detail_resp.status_code, 200)
                 self.assertIn("夜雾漫过铁桥的边缘", detail_resp.json()["task"]["lyrics_lrc"] or "")
 
                 rename_resp = client.post(
                     f"/api/tasks/{task_id}/title",
+                    headers=auth_headers,
                     json={"title": "孟斯克声线翻唱验收版"},
                 )
                 self.assertEqual(rename_resp.status_code, 200)
@@ -182,7 +218,7 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(reloaded["title"], "孟斯克声线翻唱验收版")
 
                 # 4. Model catalog & MCP status
-                cat_resp = client.get("/api/model-catalog")
+                cat_resp = client.get("/api/model-catalog", headers=auth_headers)
                 self.assertEqual(cat_resp.status_code, 200)
                 cat_json = cat_resp.json()
                 self.assertEqual(len(cat_json["models"]), 7)
@@ -196,7 +232,7 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(models_by_id["local-whisper-small"]["outputSpecs"], ["16kHz+", "≤ 600S", "LRC (zh)"])
                 self.assertEqual(models_by_id["local-uvr5-roformer"]["outputSpecs"], ["48kHz", "≤ 600S", "WAV"])
 
-                mcp_resp = client.get("/api/mcp/status")
+                mcp_resp = client.get("/api/mcp/status", headers=auth_headers)
                 self.assertEqual(mcp_resp.status_code, 200)
                 self.assertEqual(len(mcp_resp.json()["tools"]), 30)
                 dash_mcp_resp = client.get("/dashboard/api/mcp")
@@ -204,11 +240,11 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(len(dash_mcp_resp.json()["tools"]), 30)
 
                 # 5. Audio preview & lossless chunk download
-                prev_resp = client.get(f"/api/artifacts/{rec.artifact_id}/preview")
+                prev_resp = client.get(f"/api/artifacts/{rec.artifact_id}/preview", headers=auth_headers)
                 self.assertEqual(prev_resp.status_code, 200)
                 self.assertTrue(prev_resp.json()["data_url"].startswith("data:audio/"))
 
-                chunk_resp = client.get(f"/api/artifacts/{rec.artifact_id}/chunk/0")
+                chunk_resp = client.get(f"/api/artifacts/{rec.artifact_id}/chunk/0", headers=auth_headers)
                 self.assertEqual(chunk_resp.status_code, 200)
                 raw_back = base64.b64decode(chunk_resp.json()["data_b64"])
                 self.assertEqual(raw_back, wav_payload)
@@ -216,6 +252,7 @@ class DashboardAndTasksTest(unittest.TestCase):
                 # 6. Task card three-dots menu APIs: content-rating (mark & clear) and delete
                 mark_resp = client.post(
                     f"/api/tasks/{task_id}/content-rating",
+                    headers=auth_headers,
                     json={"action": "mark", "reason": "manual mark from card menu"},
                 )
                 self.assertEqual(mark_resp.status_code, 200)
@@ -229,26 +266,30 @@ class DashboardAndTasksTest(unittest.TestCase):
                     },
                 )
                 # Hidden from default list, visible with X-VF-Include-NSFW: 1
-                self.assertEqual(len(client.get("/api/tasks").json()["tasks"]), 1)
-                inc_tasks = client.get("/api/tasks", headers={"X-VF-Include-NSFW": "1"}).json()["tasks"]
+                self.assertEqual(len(client.get("/api/tasks", headers=auth_headers).json()["tasks"]), 1)
+                inc_tasks = client.get(
+                    "/api/tasks",
+                    headers={**auth_headers, "X-VF-Include-NSFW": "1"},
+                ).json()["tasks"]
                 self.assertEqual(len(inc_tasks), 2)
                 marked_item = next(t for t in inc_tasks if t["task_id"] == task_id)
                 self.assertEqual(marked_item["content_rating"]["rating"], "nsfw")
 
                 clear_resp = client.post(
                     f"/music/api/tasks/{task_id}/content-rating",
+                    headers=auth_headers,
                     json={"action": "clear", "reason": "manual clear from card menu"},
                 )
                 self.assertEqual(clear_resp.status_code, 200)
                 self.assertEqual(clear_resp.json()["content_rating"], "general")
-                self.assertEqual(len(client.get("/api/tasks").json()["tasks"]), 2)
+                self.assertEqual(len(client.get("/api/tasks", headers=auth_headers).json()["tasks"]), 2)
 
-                del_resp = client.post(f"/api/tasks/{task_id}/delete", json={})
+                del_resp = client.post(f"/api/tasks/{task_id}/delete", headers=auth_headers, json={})
                 self.assertEqual(del_resp.status_code, 200)
                 self.assertEqual(del_resp.json(), {"status": "deleted", "task_id": task_id})
-                self.assertEqual(len(client.get("/api/tasks").json()["tasks"]), 1)
-                self.assertEqual(client.get(f"/api/tasks/{task_id}").status_code, 404)
-                self.assertEqual(client.delete(f"/music/api/tasks/{task_id}").status_code, 404)
+                self.assertEqual(len(client.get("/api/tasks", headers=auth_headers).json()["tasks"]), 1)
+                self.assertEqual(client.get(f"/api/tasks/{task_id}", headers=auth_headers).status_code, 404)
+                self.assertEqual(client.delete(f"/music/api/tasks/{task_id}", headers=auth_headers).status_code, 404)
                 # Verify deleted task is not resurrected by sync_from_artifacts
                 self.assertEqual(len(TaskStore(store).list_tasks()), 1)
 

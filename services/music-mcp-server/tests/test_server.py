@@ -298,6 +298,21 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(response.content, b"audio")
                 self.assertEqual(response.headers["content-type"], "audio/wav")
 
+            # Verify /health and /music/health probes remain unauthenticated while /api/* and /internal/dashboard* require Bearer auth
+            probe_app = Starlette(
+                routes=[
+                    Route("/health", server.health),
+                    Route("/music/health", server.health),
+                    *server.dashboard.routes(),
+                ]
+            )
+            probe_app.add_middleware(BearerAuthMiddleware, token="secret-token")
+            with mock.patch.object(server, "store", store), TestClient(probe_app) as probe_client:
+                self.assertEqual(probe_client.get("/health").status_code, 200)
+                self.assertEqual(probe_client.get("/music/health").status_code, 200)
+                self.assertEqual(probe_client.get("/api/tasks").status_code, 401)
+                self.assertEqual(probe_client.get("/internal/dashboard-declaration").status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()
