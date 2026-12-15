@@ -158,7 +158,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
-		AppVersion:      "0.1.9",
+		AppVersion:      "0.2.4",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,

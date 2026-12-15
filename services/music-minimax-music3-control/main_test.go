@@ -13,8 +13,8 @@ func TestMusic3ControlToolAndTwoGPUConfig(t *testing.T) {
 	if srv.Spec.GPUCount != 2 {
 		t.Fatalf("music3 must request 2 GPUs, got %d", srv.Spec.GPUCount)
 	}
-	if srv.Spec.AppVersion != "0.1.9" {
-		t.Fatalf("expected Music3 AppVersion 0.1.9, got %s", srv.Spec.AppVersion)
+	if srv.Spec.AppVersion != "0.2.4" {
+		t.Fatalf("expected Music3 AppVersion 0.2.4, got %s", srv.Spec.AppVersion)
 	}
 	if srv.Leases == nil || srv.Music3Exec == nil || srv.IsStopped == nil {
 		t.Fatalf("expected Leases, Music3Exec, and IsStopped to be wired on music-minimax-music3-control")

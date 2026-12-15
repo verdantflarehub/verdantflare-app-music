@@ -281,3 +281,130 @@ func TestMusic3ExecutorFullTwoCardColdStartBindHeartbeatAndReclaim(t *testing.T)
 		t.Fatalf("expected 409 APP_STOPPED, got %d %s", wStop.Code, wStop.Body.String())
 	}
 }
+
+func TestMusic3ExecutorEarlyBindsOnWarming503BeforeReady200(t *testing.T) {
+	tokFile := filepath.Join(t.TempDir(), "sa-token")
+	if err := os.WriteFile(tokFile, []byte("test-projected-operator-jwt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	replicas := 0
+	healthCalls := 0
+	boundDuring503 := false
+
+	var worker *httptest.Server
+	schedAndRuntime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/internal/v1/operator-engine/music-minimax-music3/warm":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lid, _ := body["leaseId"].(string)
+			if strings.TrimSpace(lid) == "" {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error_code":"LEASE_REQUIRED"}`))
+				return
+			}
+			mu.Lock()
+			replicas = 1
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"status":"warming"}`))
+		case r.URL.Path == "/internal/v1/operator-engine/music-minimax-music3/reclaim":
+			mu.Lock()
+			replicas = 0
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"worker_settled":true,"scaled_to_zero":true}`))
+		case r.URL.Path == "/internal/v1/gpu-scheduler/leases/acquire":
+			_, _ = w.Write([]byte(`{"lease_id":"lease-early-503","state":"leased","version":1,"fencing_token":9,"holder_app_id":"music-minimax-music3","gpu_uuids":["GPU-1111","GPU-2222"]}`))
+		case r.URL.Path == "/internal/v1/gpu-scheduler/leases/lease-early-503/bind-target":
+			mu.Lock()
+			// Must bind while worker is still returning 503 warming (< 4 health polls)
+			if healthCalls < 4 {
+				boundDuring503 = true
+			}
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"lease_id":"lease-early-503","state":"running","version":2,"fencing_token":10,"holder_app_id":"music-minimax-music3","pod_uid":"pod-w503","container_id":"pod-pod-w503-api","boot_id":"boot-w503","gpu_uuids":["GPU-1111","GPU-2222"]}`))
+		case r.URL.Path == "/internal/v1/gpu-scheduler/leases/lease-early-503/heartbeat":
+			_, _ = w.Write([]byte(`{"lease_id":"lease-early-503","state":"running","version":3,"fencing_token":10,"holder_app_id":"music-minimax-music3","pod_uid":"pod-w503","container_id":"pod-pod-w503-api","boot_id":"boot-w503","gpu_uuids":["GPU-1111","GPU-2222"]}`))
+		case r.URL.Path == "/internal/v1/gpu-scheduler/leases/lease-early-503/release":
+			_, _ = w.Write([]byte(`{"lease_id":"lease-early-503","state":"released","version":4,"fencing_token":10}`))
+		default:
+			_, _ = w.Write([]byte(`{"lease_id":"lease-early-503","state":"running","version":2,"fencing_token":10}`))
+		}
+	}))
+	defer schedAndRuntime.Close()
+
+	fakeWAV := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x04\x00\x00\x00"), 0, 0, 0, 0)
+	worker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			mu.Lock()
+			rep := replicas
+			if rep > 0 {
+				healthCalls++
+			}
+			hc := healthCalls
+			mu.Unlock()
+			if rep == 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if hc < 4 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"status":"unavailable","residency_state":"warming","runtime_identity":{"pod_uid":"pod-w503","container_id":"pod-pod-w503-api","boot_id":"boot-w503","supervisor_pid":1,"supervisor_starttime_ticks":999,"visible_gpu_uuids":["GPU-1111","GPU-2222"]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"ok","residency_state":"ready","runtime_identity":{"pod_uid":"pod-w503","container_id":"pod-pod-w503-api","boot_id":"boot-w503","supervisor_pid":1,"supervisor_starttime_ticks":999,"visible_gpu_uuids":["GPU-1111","GPU-2222"]}}`))
+		case "/v1/audio/speech":
+			if r.Header.Get("X-VF-GPU-Pod-UID") != "pod-w503" || r.Header.Get("X-VF-GPU-Fencing-Token") != "10" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(fakeWAV)
+		case "/internal/v1/gpu-guard/reclaim":
+			_, _ = w.Write([]byte(`{"settled":true,"reclaim_proof":{"reclaimed":true}}`))
+		}
+	}))
+	defer worker.Close()
+
+	rt := &HTTPRuntimeForwarder{BaseURL: schedAndRuntime.URL, AppID: "music-minimax-music3", TokenPath: tokFile}
+	gate := &RuntimeStopGate{Runtime: rt}
+	leases := NewMusic3SchedulerLeaseClient("music-minimax-music3")
+	leases.BaseURL = schedAndRuntime.URL
+	leases.TokenPath = tokFile
+	leases.IsStopped = gate.IsStopped
+
+	srv := NewServer(Music3Spec())
+	srv.Runtime = rt
+	srv.Leases = leases
+	srv.IsStopped = gate.IsStoppedFresh
+	srv.LocalEngineURL = worker.URL
+	srv.Music3Exec = &Music3Executor{
+		EngineURL:       worker.URL,
+		GuardToken:      "tok",
+		Runtime:         rt,
+		Leases:          leases,
+		StopGate:        gate,
+		StartupWait:     5 * time.Second,
+		PollTick:        10 * time.Millisecond,
+		HeartbeatTick:   15 * time.Millisecond,
+		HealthClient:    worker.Client(),
+		InferenceClient: worker.Client(),
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":"w503","method":"tools/call","params":{"name":"music3.generate","arguments":{"project_id":"prj-mv","lyrics":"[Instrumental]","instructions":"172 BPM"}}}`))
+	req.Header.Set("X-User-Id", "u-mengsk")
+	req.Header.Set("X-Organization-Id", "org-vf")
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	early := boundDuring503
+	mu.Unlock()
+	if !early {
+		t.Fatalf("expected BindTarget to execute immediately on warming 503 identity response before ready 200")
+	}
+}

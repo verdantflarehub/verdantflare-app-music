@@ -593,9 +593,26 @@ func (e *Music3Executor) probeHealth(ctx context.Context) (*WorkerHealthDoc, boo
 		return nil, false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
+		return nil, false
+	}
 	var doc WorkerHealthDoc
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&doc)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&doc); err != nil {
+		return nil, false
+	}
 	return &doc, resp.StatusCode == http.StatusOK
+}
+
+func validWarmingIdentity(id RuntimeIdentity) bool {
+	return strings.TrimSpace(id.PodUID) != "" &&
+		strings.TrimSpace(id.ContainerID) != "" &&
+		strings.TrimSpace(id.BootID) != ""
+}
+
+func sameBoundIdentity(a, b RuntimeIdentity) bool {
+	return strings.TrimSpace(a.PodUID) == strings.TrimSpace(b.PodUID) &&
+		strings.TrimSpace(a.ContainerID) == strings.TrimSpace(b.ContainerID) &&
+		strings.TrimSpace(a.BootID) == strings.TrimSpace(b.BootID)
 }
 
 func (e *Music3Executor) reclaimWorkerGuard(ctx context.Context, lease SchedulerLeaseDetail) (map[string]any, bool) {
@@ -833,6 +850,25 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 		}
 	}()
 
+	bindLease := func(ident RuntimeIdentity) error {
+		leaseMu.Lock()
+		defer leaseMu.Unlock()
+		bound, bErr := e.Leases.BindTarget(execCtx, lease, ident)
+		if bErr != nil && strings.Contains(bErr.Error(), "LEASE_VERSION_CONFLICT") {
+			if fresh, readErr := e.Leases.GetDetailed(execCtx, lease.LeaseID); readErr == nil && fresh.Granted() && fresh.LeaseID == lease.LeaseID && fresh.FencingToken == lease.FencingToken {
+				lease.Version = fresh.Version
+				bound, bErr = e.Leases.BindTarget(execCtx, lease, ident)
+			}
+		}
+		if bErr == nil {
+			lease = bound
+		}
+		return bErr
+	}
+
+	var earlyBound bool
+	var boundIdent RuntimeIdentity
+
 	if !workerReady {
 		if e.StopGate != nil && e.StopGate.IsStoppedFresh(execCtx) {
 			return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
@@ -870,24 +906,25 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 				return "local_5090_2gpu", 2, nil, nil, execCtx.Err()
 			}
 			hd, workerReady = e.probeHealth(execCtx)
+			// Bind :5056 target immediately on warming 503 identity evidence so 2-GPU SGLang weight load (>60s)
+			// never trips Station Runtime's 60s UnboundBindDeadline.
+			if !earlyBound && hasLease && e.Leases != nil && hd != nil && validWarmingIdentity(hd.RuntimeIdentity) {
+				if bErr := bindLease(hd.RuntimeIdentity); bErr != nil {
+					return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
+				}
+				earlyBound = true
+				boundIdent = hd.RuntimeIdentity
+			}
 		}
 	}
 
-	if hasLease && e.Leases != nil && hd != nil && hd.RuntimeIdentity.PodUID != "" {
-		leaseMu.Lock()
-		bound, bErr := e.Leases.BindTarget(execCtx, lease, hd.RuntimeIdentity)
-		if bErr != nil && strings.Contains(bErr.Error(), "LEASE_VERSION_CONFLICT") {
-			if fresh, readErr := e.Leases.GetDetailed(execCtx, lease.LeaseID); readErr == nil && fresh.Granted() && fresh.LeaseID == lease.LeaseID && fresh.FencingToken == lease.FencingToken {
-				lease.Version = fresh.Version
-				bound, bErr = e.Leases.BindTarget(execCtx, lease, hd.RuntimeIdentity)
+	if hasLease && e.Leases != nil && hd != nil && validWarmingIdentity(hd.RuntimeIdentity) {
+		if !earlyBound {
+			if bErr := bindLease(hd.RuntimeIdentity); bErr != nil {
+				return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
 			}
-		}
-		if bErr == nil {
-			lease = bound
-		}
-		leaseMu.Unlock()
-		if bErr != nil {
-			return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
+		} else if !sameBoundIdentity(boundIdent, hd.RuntimeIdentity) {
+			return "local_5090_2gpu", 2, nil, nil, errors.New("LEASE_BIND_FAILED: worker runtime_identity changed during cold start")
 		}
 	}
 
