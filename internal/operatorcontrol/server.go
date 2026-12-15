@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -147,6 +148,7 @@ type Server struct {
 	ChengduBridgeURL    string
 	PreferChengduBridge bool
 	HTTPClient          *http.Client
+	Music3Exec          *Music3Executor
 
 	mu    sync.Mutex
 	seq   int
@@ -156,7 +158,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
-		AppVersion:      "0.1.7",
+		AppVersion:      "0.1.8",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -178,6 +180,7 @@ func Music3Spec() OperatorSpec {
 					"seed":                  map[string]any{"type": "integer"},
 					"max_duration_seconds":  map[string]any{"type": "number"},
 					"prefer_chengdu_bridge": map[string]any{"type": "boolean"},
+					"return_wav_base64":     map[string]any{"type": "boolean"},
 					"request_id":            map[string]any{"type": "string"},
 				},
 				"required": []string{"project_id", "lyrics", "instructions"},
@@ -565,8 +568,12 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		if projectID == "" {
 			projectID = strings.TrimSpace(req.ProjectID)
 		}
-		rec, replayed, err := s.submitTask(r.Context(), "ui", userID, orgID, projectID, strings.TrimSpace(req.IdempotencyKey), req.Params)
+		rec, replayed, _, err := s.submitTask(r.Context(), "ui", userID, orgID, projectID, strings.TrimSpace(req.IdempotencyKey), req.Params)
 		if err != nil {
+			if errors.Is(err, ErrAppStopped) || strings.Contains(err.Error(), "APP_STOPPED") {
+				writeErr(w, http.StatusConflict, "APP_STOPPED", "application is stopped")
+				return
+			}
 			writeErr(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", err.Error())
 			return
 		}
@@ -668,8 +675,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			idemKey, _ = call.Arguments["idempotency_key"].(string)
 		}
 		params := cloneWithoutKeys(call.Arguments, "request_id", "idempotency_key")
-		rec, _, err := s.submitTask(r.Context(), "mcp", userID, orgID, strings.TrimSpace(projectID), strings.TrimSpace(idemKey), params)
+		rec, _, transient, err := s.submitTask(r.Context(), "mcp", userID, orgID, strings.TrimSpace(projectID), strings.TrimSpace(idemKey), params)
 		if err != nil {
+			if errors.Is(err, ErrAppStopped) || strings.Contains(err.Error(), "APP_STOPPED") {
+				writeJSON(w, http.StatusConflict, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32002, "message": "APP_STOPPED"}})
+				return
+			}
 			if strings.HasPrefix(err.Error(), "EXECUTION_ERROR:") {
 				writeJSON(w, http.StatusBadGateway, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32003, "message": err.Error()}})
 				return
@@ -691,14 +702,18 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		for k, v := range rec.Result {
 			res[k] = v
 		}
+		for k, v := range transient {
+			res[k] = v
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": res})
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
 	}
 }
 
-func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectID, idemKey string, params map[string]any) (TaskRecord, bool, error) {
-	digest := computeDigest(params)
+func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectID, idemKey string, params map[string]any) (TaskRecord, bool, map[string]any, error) {
+	digestParams := cloneWithoutKeys(params, "return_wav_base64")
+	digest := computeDigest(digestParams)
 	buildRecord := func(seq int64) TaskRecord {
 		now := time.Now().UTC().Format(time.RFC3339)
 		return TaskRecord{
@@ -721,9 +736,9 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 	if s.Store != nil {
 		rec, replayed, err := s.Store.CreateOrReplay(ctx, buildRecord, orgID, projectID, idemKey, digest)
 		if err != nil || replayed {
-			return rec, replayed, err
+			return rec, replayed, nil, err
 		}
-		route, gpuUsed, result, execErr := s.executeOperatorTask(ctx, rec)
+		route, gpuUsed, result, transient, execErr := s.executeOperatorTask(ctx, rec)
 		rec.ExecutionRoute = route
 		rec.GPUCount = gpuUsed
 		if execErr != nil {
@@ -733,12 +748,16 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 			rec.Status = "succeeded"
 			rec.Result = result
 		}
+		rec.Params = digestParams
 		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.Store.Update(ctx, rec)
 		if execErr != nil {
-			return rec, false, errors.New("EXECUTION_ERROR:" + execErr.Error())
+			if errors.Is(execErr, ErrAppStopped) {
+				return rec, false, nil, ErrAppStopped
+			}
+			return rec, false, nil, errors.New("EXECUTION_ERROR:" + execErr.Error())
 		}
-		return rec, false, nil
+		return rec, false, transient, nil
 	}
 
 	s.mu.Lock()
@@ -747,10 +766,10 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 			if t.OrganizationID == orgID && t.ProjectID == projectID && t.IdempotencyKey == idemKey {
 				if t.ParamsDigest != digest {
 					s.mu.Unlock()
-					return TaskRecord{}, false, ErrIdempotencyConflict
+					return TaskRecord{}, false, nil, ErrIdempotencyConflict
 				}
 				s.mu.Unlock()
-				return t, true, nil
+				return t, true, nil, nil
 			}
 		}
 	}
@@ -760,7 +779,7 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 	idx := len(s.tasks) - 1
 	s.mu.Unlock()
 
-	route, gpuUsed, result, execErr := s.executeOperatorTask(ctx, rec)
+	route, gpuUsed, result, transient, execErr := s.executeOperatorTask(ctx, rec)
 	s.mu.Lock()
 	rec.ExecutionRoute = route
 	rec.GPUCount = gpuUsed
@@ -771,19 +790,23 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 		rec.Status = "succeeded"
 		rec.Result = result
 	}
+	rec.Params = digestParams
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.tasks[idx] = rec
 	s.mu.Unlock()
 	if execErr != nil {
-		return rec, false, errors.New("EXECUTION_ERROR:" + execErr.Error())
+		if errors.Is(execErr, ErrAppStopped) {
+			return rec, false, nil, ErrAppStopped
+		}
+		return rec, false, nil, errors.New("EXECUTION_ERROR:" + execErr.Error())
 	}
-	return rec, false, nil
+	return rec, false, transient, nil
 }
 
-func (s *Server) executeOperatorTask(ctx context.Context, rec TaskRecord) (route string, gpuUsed int, result map[string]any, err error) {
+func (s *Server) executeOperatorTask(ctx context.Context, rec TaskRecord) (route string, gpuUsed int, result map[string]any, transient map[string]any, err error) {
 	// 1. Music RVC: CPU resident (GPUCount == 0), strictly ZERO :5056 GPU lease calls.
 	if s.Spec.ExecutionMode == ModeResidentCPU || s.Spec.GPUCount == 0 {
-		return "resident_cpu_0gpu", 0, map[string]any{"resident_cpu": true}, nil
+		return "resident_cpu_0gpu", 0, map[string]any{"resident_cpu": true}, nil, nil
 	}
 
 	// 2. MiniMax Music 3: 2-card GPU lease (gpuCount=2) + Chengdu cross-cluster bridge support.
@@ -794,8 +817,11 @@ func (s *Server) executeOperatorTask(ctx context.Context, rec TaskRecord) (route
 		}
 		bridgeURL := strings.TrimRight(strings.TrimSpace(s.ChengduBridgeURL), "/")
 		if preferBridge && bridgeURL != "" {
-			res, bErr := s.invokeMusic3ChengduBridge(ctx, bridgeURL, rec.Params)
-			return "chengdu_bridge", 0, res, bErr
+			res, trans, bErr := s.invokeMusic3ChengduBridge(ctx, bridgeURL, rec.Params)
+			return "chengdu_bridge", 0, res, trans, bErr
+		}
+		if s.Music3Exec != nil {
+			return s.Music3Exec.Execute(ctx, s, rec)
 		}
 		if s.Leases != nil {
 			grant, lErr := s.Leases.Acquire(ctx, LeaseAcquireRequest{
@@ -809,24 +835,24 @@ func (s *Server) executeOperatorTask(ctx context.Context, rec TaskRecord) (route
 			if lErr != nil {
 				// Automatic controlled fallback to Chengdu bridge when local 5090 2-card lease is busy/unavailable
 				if bridgeURL != "" {
-					res, bErr := s.invokeMusic3ChengduBridge(ctx, bridgeURL, rec.Params)
-					return "chengdu_bridge", 0, res, bErr
+					res, trans, bErr := s.invokeMusic3ChengduBridge(ctx, bridgeURL, rec.Params)
+					return "chengdu_bridge", 0, res, trans, bErr
 				}
-				return "local_5090_2gpu", 2, nil, lErr
+				return "local_5090_2gpu", 2, nil, nil, lErr
 			}
 			defer func() { _ = s.Leases.Release(ctx, grant.LeaseID) }()
 			if localURL := strings.TrimRight(strings.TrimSpace(s.LocalEngineURL), "/"); localURL != "" {
-				res, iErr := s.invokeMusic3Endpoint(ctx, localURL, rec.Params, &grant)
-				return "local_5090_2gpu", 2, res, iErr
+				res, trans, iErr := s.invokeMusic3Endpoint(ctx, localURL, rec.Params, &grant)
+				return "local_5090_2gpu", 2, res, trans, iErr
 			}
-			return "local_5090_2gpu", 2, map[string]any{"lease_id": grant.LeaseID, "allocated_gpus": grant.GPUCount}, nil
+			return "local_5090_2gpu", 2, map[string]any{"lease_id": grant.LeaseID, "allocated_gpus": grant.GPUCount}, nil, nil
 		}
-		return "local_5090_2gpu", 2, nil, nil
+		return "local_5090_2gpu", 2, nil, nil, nil
 	}
 
 	// 3. Music UVR5: resident-gpu (1 replica occupying 1 GPU card, does not scale down to 0 per task).
 	if s.Spec.ExecutionMode == ModeResidentGPU {
-		return "resident_gpu_1card", 1, map[string]any{"resident_gpu": true, "default_replicas": s.Spec.DefaultReplicas}, nil
+		return "resident_gpu_1card", 1, map[string]any{"resident_gpu": true, "default_replicas": s.Spec.DefaultReplicas}, nil, nil
 	}
 
 	// 4. Standard single-pod on-demand 1-GPU (ACE-Step, YuE2).
@@ -840,45 +866,71 @@ func (s *Server) executeOperatorTask(ctx context.Context, rec TaskRecord) (route
 			PriorityClass:    s.Spec.PriorityClass,
 		})
 		if lErr != nil {
-			return "on_demand_gpu", s.Spec.GPUCount, nil, lErr
+			return "on_demand_gpu", s.Spec.GPUCount, nil, nil, lErr
 		}
 		defer func() { _ = s.Leases.Release(ctx, grant.LeaseID) }()
-		return "on_demand_gpu", s.Spec.GPUCount, map[string]any{"lease_id": grant.LeaseID}, nil
+		return "on_demand_gpu", s.Spec.GPUCount, map[string]any{"lease_id": grant.LeaseID}, nil, nil
 	}
-	return "on_demand_gpu", s.Spec.GPUCount, nil, nil
+	return "on_demand_gpu", s.Spec.GPUCount, nil, nil, nil
 }
 
-func (s *Server) invokeMusic3ChengduBridge(ctx context.Context, bridgeURL string, params map[string]any) (map[string]any, error) {
+func (s *Server) invokeMusic3ChengduBridge(ctx context.Context, bridgeURL string, params map[string]any) (map[string]any, map[string]any, error) {
 	client := s.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{Timeout: 20 * time.Minute}
 	}
 	// Preflight GET /health on Chengdu bridge (music3-chengdu-bridge nginx allows GET /health and POST /v1/audio/speech)
 	hReq, err := http.NewRequestWithContext(ctx, http.MethodGet, bridgeURL+"/health", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hResp, err := client.Do(hReq)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_ = hResp.Body.Close()
 	if hResp.StatusCode != http.StatusOK {
-		return nil, errors.New("chengdu_bridge_unhealthy")
+		return nil, nil, errors.New("chengdu_bridge_unhealthy")
 	}
 	return s.invokeMusic3Endpoint(ctx, bridgeURL, params, nil)
 }
 
-func (s *Server) invokeMusic3Endpoint(ctx context.Context, baseURL string, params map[string]any, grant *LeaseGrant) (map[string]any, error) {
-	client := s.HTTPClient
+func (s *Server) invokeMusic3Endpoint(ctx context.Context, baseURL string, params map[string]any, grant *LeaseGrant) (map[string]any, map[string]any, error) {
+	var hdrs map[string]string
+	if grant != nil && grant.LeaseID != "" {
+		hdrs = map[string]string{
+			"X-Vf-Gpu-Lease-Id":      grant.LeaseID,
+			"X-Vf-Gpu-Fencing-Token": strconv.FormatInt(grant.FencingToken, 10),
+		}
+	}
+	res, wav, err := s.invokeMusic3Raw(ctx, baseURL, params, hdrs, s.HTTPClient)
+	if err != nil {
+		return nil, nil, err
+	}
+	var trans map[string]any
+	if wantB64, _ := params["return_wav_base64"].(bool); wantB64 && len(wav) > 0 {
+		trans = map[string]any{
+			"audio_wav_base64": base64.StdEncoding.EncodeToString(wav),
+		}
+	}
+	return res, trans, nil
+}
+
+func (s *Server) invokeMusic3Raw(ctx context.Context, baseURL string, params map[string]any, headers map[string]string, client *http.Client) (map[string]any, []byte, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = s.HTTPClient
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Minute}
 	}
 	lyrics, _ := params["lyrics"].(string)
 	instructions, _ := params["instructions"].(string)
 	seed := 7
-	if v, ok := params["seed"].(float64); ok {
+	switch v := params["seed"].(type) {
+	case float64:
 		seed = int(v)
+	case int:
+		seed = v
 	}
 	maxDur := 200.0
 	if v, ok := params["max_duration_seconds"].(float64); ok && v > 0 {
@@ -895,27 +947,26 @@ func (s *Server) invokeMusic3Endpoint(ctx context.Context, baseURL string, param
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/audio/speech", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if grant != nil && grant.LeaseID != "" {
-		req.Header.Set("X-Vf-Gpu-Lease-Id", grant.LeaseID)
-		req.Header.Set("X-Vf-Gpu-Fencing-Token", strconv.FormatInt(grant.FencingToken, 10))
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	wav, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	wav, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
 	if err != nil || resp.StatusCode != http.StatusOK || len(wav) == 0 {
-		return nil, errors.New("music3_inference_failed")
+		return nil, nil, errors.New("music3_inference_failed")
 	}
 	sum := sha256.Sum256(wav)
 	return map[string]any{
 		"audio_bytes":  len(wav),
 		"audio_sha256": hex.EncodeToString(sum[:]),
-	}, nil
+	}, wav, nil
 }
 
 func (s *Server) listTasks(ctx context.Context, orgID, projectID string) ([]TaskRecord, error) {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 from contextvars import ContextVar
 import hmac
@@ -21,11 +22,11 @@ from starlette.routing import Mount, Route
 
 from . import __version__
 from .review_rules import MUSIC_REVIEW_RULES
-from .artifacts import ArtifactError, ArtifactNotFound, ArtifactRecord, ArtifactStore
+from .artifacts import ArtifactError, ArtifactNotFound, ArtifactRecord, ArtifactStore, require_project_id
 from .content_rating import ContentRatingError, ContentRatingStore, include_nsfw_from_headers
 from .dashboard import MusicDashboard
 from .duet import DuetLine
-from .executor import MusicExecutor, ServiceURLs
+from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
 from . import score_cover as _score_cover
 from .results import artifact_result, structured_result
@@ -102,11 +103,13 @@ def _forward_music_operator(
     *,
     project_id: str,
     request_id: str | None = None,
+    timeout_seconds: int = 900,
 ) -> types.CallToolResult:
     """D4 controlled forwarding alias helper: forwards to independent Music operator MCP without local queue or K8s/GPU lease."""
     import urllib.error
     import urllib.request
 
+    eff_timeout = int(os.environ.get("MUSIC_OPERATOR_FORWARD_TIMEOUT_SECONDS", str(timeout_seconds)) or timeout_seconds)
     eff_req_id = (request_id or "").strip() or uuid.uuid4().hex
     rpc_payload = json.dumps({
         "jsonrpc": "2.0",
@@ -130,7 +133,7 @@ def _forward_music_operator(
 
     req = urllib.request.Request(operator_mcp_url, data=rpc_payload, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
             status_code = resp.status
             body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
@@ -140,6 +143,9 @@ def _forward_music_operator(
             body = json.loads(raw_err)
         except Exception:
             body = {"error": {"message": raw_err or "APP_STOPPED"}}
+    except Exception as exc:
+        status_code = 502
+        body = {"error": {"message": f"operator transport error: {exc}"}}
 
     if status_code >= 400 or "error" in body:
         err_obj = body.get("error")
@@ -257,22 +263,73 @@ def music_generate(
     """Generate one approved Music3 candidate and preserve its natural ending within the duration cap."""
     op_url = os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip()
     if op_url:
+        project = require_project_id(project_id)
+        if not lyrics.strip() or not instructions.strip():
+            raise ValueError("lyrics and instructions are required")
+        if not 1 <= candidate_number <= 99:
+            raise ValueError("candidate_number must be between 1 and 99")
+        if not 0 <= seed <= 2_147_483_647:
+            raise ValueError("seed must be between 0 and 2147483647")
+        if not 1.0 <= max_duration_seconds <= 300.0:
+            raise ValueError("max_duration_seconds must be between 1 and 300")
         prefer_bridge = os.environ.get("MUSIC3_CHENGDU_BRIDGE_ENABLED", "").strip().lower() == "true"
-        return _forward_music_operator(
+        forwarded = _forward_music_operator(
             op_url,
             "music3.generate",
             "music-minimax-music3",
             {
-                "project_id": project_id,
+                "project_id": project,
                 "lyrics": lyrics,
                 "instructions": instructions,
                 "candidate_number": candidate_number,
                 "seed": seed,
                 "max_duration_seconds": max_duration_seconds,
+                "return_wav_base64": True,
                 **({"prefer_chengdu_bridge": True} if prefer_bridge else {}),
             },
-            project_id=project_id,
+            project_id=project,
+            timeout_seconds=900,
         )
+        if forwarded.is_error:
+            return forwarded
+        sc = dict(forwarded.structured_content or {})
+        wav_b64 = sc.pop("audio_wav_base64", None)
+        if isinstance(wav_b64, str) and wav_b64.strip():
+            raw_wav = base64.b64decode(wav_b64)
+            validate_pcm_wav(raw_wav)
+            rec = _active_store().create(
+                project_id=project,
+                operation="music.generate",
+                filename=f"Demo_Candidate_{candidate_number}.wav",
+                media_type="audio/wav",
+                payload=raw_wav,
+            )
+            emitted = _emit_artifact_result(
+                project,
+                "music.generate",
+                [rec],
+                {
+                    "lyrics": lyrics,
+                    "instructions": instructions,
+                    "candidate_number": candidate_number,
+                    "seed": seed,
+                    "max_duration_seconds": max_duration_seconds,
+                },
+            )
+            enriched = dict(emitted.structured_content or {})
+            enriched["deprecated_alias"] = True
+            enriched["canonical_tool"] = "music3.generate"
+            enriched["operator_app_id"] = "music-minimax-music3"
+            if sc.get("task_id"):
+                enriched["operator_task_id"] = sc["task_id"]
+            if sc.get("execution_route"):
+                enriched["execution_route"] = sc["execution_route"]
+            if sc.get("gpu_count") is not None:
+                enriched["gpu_count"] = sc["gpu_count"]
+            if "prefer_chengdu_bridge" in sc:
+                enriched["prefer_chengdu_bridge"] = sc["prefer_chengdu_bridge"]
+            return structured_result(enriched)
+        return forwarded
     records = executor.generate(
         project_id=project_id,
         lyrics=lyrics,

@@ -1,27 +1,39 @@
 """T3.12 unit tests for Music MCP D4 controlled operator forwarding across all 5 operators."""
 from __future__ import annotations
 
+import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 import os
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import wave
 
+from verdantflare_music_mcp.artifacts import ArtifactStore, reset_ready_cache
+from verdantflare_music_mcp.content_rating import ContentRatingStore
+import verdantflare_music_mcp.server as server_mod
 from verdantflare_music_mcp.server import (
     MUSIC_CALLER,
     executor,
     music_cover_from_score,
     music_generate,
+    music_list,
+    music_rate_content,
     music_redraw,
     stems_separate,
     voice_convert,
 )
+from verdantflare_music_mcp.tasks import TaskStore
 
 
 class _MockMusicOperatorHandler(BaseHTTPRequestHandler):
     calls: list[dict] = []
     stopped: bool = False
+    wav_bytes: bytes | None = None
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
@@ -45,17 +57,22 @@ class _MockMusicOperatorHandler(BaseHTTPRequestHandler):
             return
         tool_name = (payload.get("params") or {}).get("name", "")
         args = (payload.get("params") or {}).get("arguments") or {}
+        result_doc: dict[str, object] = {
+            "task_id": f"op-{tool_name}-1",
+            "status": "succeeded" if type(self).wav_bytes else "queued",
+            "prefer_chengdu_bridge": bool(args.get("prefer_chengdu_bridge")),
+            "execution_route": "local_5090_2gpu",
+            "gpu_count": 2,
+        }
+        if tool_name == "music3.generate" and args.get("return_wav_base64") and type(self).wav_bytes:
+            result_doc["audio_wav_base64"] = base64.b64encode(type(self).wav_bytes).decode("ascii")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps({
             "jsonrpc": "2.0",
             "id": payload.get("id"),
-            "result": {
-                "task_id": f"op-{tool_name}-1",
-                "status": "queued",
-                "prefer_chengdu_bridge": bool(args.get("prefer_chengdu_bridge")),
-            },
+            "result": result_doc,
         }).encode("utf-8"))
 
 
@@ -63,6 +80,7 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
     def setUp(self) -> None:
         _MockMusicOperatorHandler.calls = []
         _MockMusicOperatorHandler.stopped = False
+        _MockMusicOperatorHandler.wav_bytes = None
         self.httpd = HTTPServer(("127.0.0.1", 0), _MockMusicOperatorHandler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -136,3 +154,60 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
                 self.assertTrue(r_stop.structured_content["deprecated_alias"])
         finally:
             MUSIC_CALLER.reset(tok)
+
+    def test_music3_operator_wav_base64_persists_artifact_and_task_record(self) -> None:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(48000)
+            wf.writeframes(b"\x10\x00\x10\x00" * 4800)
+        _MockMusicOperatorHandler.wav_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reset_ready_cache(root)
+            temp_store = ArtifactStore(root)
+            temp_ratings = ContentRatingStore(root / "tasks.db", domain="music")
+            temp_tasks = TaskStore(temp_store, ratings=temp_ratings)
+            tok = MUSIC_CALLER.set({"user_id": "u-mengsk", "organization_id": "org-vf", "request_id": "req-wav-1"})
+            try:
+                with (
+                    patch.dict(os.environ, {"MUSIC3_OPERATOR_MCP_URL": self.mcp_url}),
+                    patch.object(server_mod, "artifacts", temp_store),
+                    patch.object(server_mod, "tasks", temp_tasks),
+                    patch.object(server_mod, "ratings", temp_ratings),
+                    patch.object(executor, "_hold_consumer_gpu", side_effect=AssertionError("must not hold local GPU lease")),
+                ):
+                    res = music_generate(
+                        project_id="prj-mv-1",
+                        lyrics="[Instrumental]",
+                        instructions="172 BPM atmospheric liquid drum and bass piano",
+                        candidate_number=1,
+                        seed=172,
+                        max_duration_seconds=65.0,
+                    )
+                    self.assertFalse(res.is_error)
+                    sc = res.structured_content
+                    self.assertEqual(sc["canonical_tool"], "music3.generate")
+                    self.assertEqual(sc["operator_app_id"], "music-minimax-music3")
+                    self.assertEqual(sc["operator_task_id"], "op-music3.generate-1")
+                    self.assertEqual(len(sc["artifacts"]), 1)
+                    art_id = sc["artifacts"][0]["artifact_id"]
+                    self.assertEqual(sc["artifacts"][0]["filename"], "Demo_Candidate_1.wav")
+                    _, stored_bytes = temp_store.read(art_id, "prj-mv-1")
+                    self.assertEqual(stored_bytes, _MockMusicOperatorHandler.wav_bytes)
+
+                    listed = music_list(project_id="prj-mv-1")
+                    self.assertEqual(listed.structured_content["total"], 1)
+
+                    rated = music_rate_content(
+                        project_id="prj-mv-1",
+                        version_id=art_id,
+                        rating="general",
+                        reason="instrumental dreamcore piano dnb",
+                    )
+                    self.assertFalse(rated.is_error)
+                    self.assertEqual(rated.structured_content["rating"], "general")
+            finally:
+                MUSIC_CALLER.reset(tok)

@@ -12,8 +12,15 @@ func newMusic3ControlServer() *operatorcontrol.Server {
 		spec.AppID = envID
 	}
 	srv := operatorcontrol.NewServer(spec)
-	srv.Runtime = operatorcontrol.NewDefaultRuntimeForwarder(spec.AppID)
+	rt := operatorcontrol.NewDefaultRuntimeForwarder(spec.AppID)
+	gate := &operatorcontrol.RuntimeStopGate{Runtime: rt}
+	leases := operatorcontrol.NewMusic3SchedulerLeaseClient(spec.AppID)
+	leases.IsStopped = gate.IsStopped
+	srv.Runtime = rt
+	srv.Leases = leases
+	srv.IsStopped = gate.IsStoppedFresh
 	srv.LocalEngineURL = os.Getenv("MUSIC3_ENGINE_URL")
+	srv.Music3Exec = operatorcontrol.NewMusic3ExecutorFromEnv(rt, leases, gate)
 	return srv
 }
 
