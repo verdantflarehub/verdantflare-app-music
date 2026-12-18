@@ -29,6 +29,7 @@ from .duet import DuetLine
 from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
 from . import score_cover as _score_cover
+from .project_audio import ProjectAudioImporter
 from .results import artifact_result, structured_result
 from .tasks import TaskNotFound, TaskStore
 
@@ -42,6 +43,7 @@ _DEFAULT_STORE = store
 _DEFAULT_TASKS = task_store
 _DEFAULT_RATINGS = ratings
 executor = MusicExecutor(store, ServiceURLs.from_environment())
+project_audio_importer = ProjectAudioImporter()
 mcp = MCPServer("VerdantFlare Music")
 
 
@@ -232,23 +234,70 @@ def transport_security_from_environment() -> TransportSecuritySettings:
 @mcp.tool(name="asset.import")
 def asset_import(
     project_id: str,
-    source_url: str,
     filename: str,
     expected_sha256: str,
+    source_url: str | None = None,
+    source: dict[str, Any] | None = None,
+    content_ref: dict[str, Any] | None = None,
 ) -> types.CallToolResult:
-    """Import an approved S3 audio object into project-scoped Artifact storage after integrity verification."""
-    records = executor.import_asset(
+    """Import an approved S3 audio object or pinned same-project/Speech WAV ContentRef into project-scoped Artifact storage."""
+    has_url = source_url is not None and bool(str(source_url).strip())
+    has_peer = source is not None or content_ref is not None
+    if has_url and has_peer:
+        raise ValueError("asset.import accepts either source_url or source with content_ref, not both")
+    if has_url:
+        assert source_url is not None
+        records = executor.import_asset(
+            project_id=project_id,
+            source_url=source_url,
+            filename=filename,
+            expected_sha256=expected_sha256,
+        )
+        return _emit_artifact_result(
+            project_id,
+            "asset.import",
+            records,
+            {"source_url": source_url, "filename": filename},
+        )
+    if source is None or content_ref is None:
+        raise ValueError("asset.import requires either source_url or both source and content_ref")
+    active_s = _active_store()
+    record, source_receipt, verified_ref = project_audio_importer.import_audio(
+        active_s,
+        caller=MUSIC_CALLER.get(),
         project_id=project_id,
-        source_url=source_url,
         filename=filename,
         expected_sha256=expected_sha256,
+        source=source,
+        content_ref=content_ref,
     )
-    return _emit_artifact_result(
+    res = _emit_artifact_result(
         project_id,
         "asset.import",
-        records,
-        {"source_url": source_url, "filename": filename},
+        [record],
+        {"filename": filename, "source": source_receipt, "content_ref": verified_ref},
     )
+    raw_sc = getattr(res, "structured_content", None)
+    if raw_sc is None:
+        raw_sc = getattr(res, "structuredContent", None)
+    if isinstance(raw_sc, dict):
+        structured = dict(raw_sc)
+        structured["source"] = source_receipt
+        structured["content_ref"] = verified_ref
+        arts = structured.get("artifacts")
+        if isinstance(arts, list) and arts and isinstance(arts[0], dict):
+            first = dict(arts[0])
+            first["source"] = source_receipt
+            first["content_ref"] = verified_ref
+            structured["artifacts"] = [first, *arts[1:]]
+        content_blocks = list(res.content)
+        if content_blocks and isinstance(content_blocks[0], types.TextContent):
+            content_blocks[0] = types.TextContent(
+                type="text",
+                text=json.dumps(structured, ensure_ascii=False),
+            )
+        return types.CallToolResult(content=content_blocks, structuredContent=structured)
+    return res
 
 
 @mcp.tool(name="music.generate", description='Generate an original song from lyrics and instructions; this is not performance-preserving rearrangement.' + "\n\n" + MUSIC_REVIEW_RULES)

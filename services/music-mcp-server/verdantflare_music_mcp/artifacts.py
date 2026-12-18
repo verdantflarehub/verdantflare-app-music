@@ -173,6 +173,72 @@ class ArtifactStore:
             shutil.rmtree(temporary_directory, ignore_errors=True)
             raise
 
+    def create_or_get_deterministic(
+        self,
+        *,
+        artifact_id: str,
+        project_id: str,
+        operation: str,
+        filename: str,
+        media_type: str,
+        payload: bytes,
+        expected_sha256: str,
+    ) -> ArtifactRecord:
+        target_id = require_artifact_id(artifact_id)
+        project = require_project_id(project_id)
+        safe_filename = require_filename(filename)
+        if not payload:
+            raise ArtifactError("artifact payload is empty")
+        if len(payload) > MAX_ARTIFACT_BYTES:
+            raise ArtifactError("artifact exceeds 1 GiB")
+        sha256 = hashlib.sha256(payload).hexdigest()
+        if sha256 != expected_sha256:
+            raise ArtifactError("artifact SHA-256 does not match expected_sha256")
+
+        self.ensure_ready()
+        final_directory = self.artifacts_root / target_id
+        if final_directory.is_dir():
+            existing = self.get(target_id, project_id=project)
+            _, existing_bytes = self.read(target_id, project)
+            if existing.sha256 != expected_sha256 or len(existing_bytes) != len(payload):
+                raise ArtifactError("deterministic artifact content conflict")
+            return existing
+
+        temporary_directory = Path(tempfile.mkdtemp(prefix=".pending-", dir=self.artifacts_root))
+        try:
+            content_path = temporary_directory / safe_filename
+            with content_path.open("xb") as destination:
+                destination.write(payload)
+            record = ArtifactRecord(
+                artifact_id=target_id,
+                project_id=project,
+                operation=operation,
+                filename=safe_filename,
+                media_type=media_type,
+                size=len(payload),
+                sha256=sha256,
+                created_at=datetime.now(UTC).isoformat(),
+            )
+            (temporary_directory / "metadata.json").write_text(
+                record.model_dump_json(indent=2) + "\n",
+                encoding="utf-8",
+            )
+            try:
+                os.rename(temporary_directory, final_directory)
+                return record
+            except OSError:
+                shutil.rmtree(temporary_directory, ignore_errors=True)
+                if final_directory.is_dir():
+                    existing = self.get(target_id, project_id=project)
+                    _, existing_bytes = self.read(target_id, project)
+                    if existing.sha256 != expected_sha256 or len(existing_bytes) != len(payload):
+                        raise ArtifactError("deterministic artifact content conflict")
+                    return existing
+                raise
+        except Exception:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            raise
+
     def get(self, artifact_id: str, project_id: str | None = None) -> ArtifactRecord:
         value = require_artifact_id(artifact_id)
         metadata_path = self.artifacts_root / value / "metadata.json"

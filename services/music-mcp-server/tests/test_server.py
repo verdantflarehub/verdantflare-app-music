@@ -123,7 +123,14 @@ class ServerTest(unittest.TestCase):
                     "require_local_redraw",
                     "require_score_cover",
                 },
-                "asset.import": {"project_id", "source_url", "filename", "expected_sha256"},
+                "asset.import": {
+                    "project_id",
+                    "source_url",
+                    "filename",
+                    "expected_sha256",
+                    "source",
+                    "content_ref",
+                },
                 "music.generate": {
                     "project_id",
                     "lyrics",
