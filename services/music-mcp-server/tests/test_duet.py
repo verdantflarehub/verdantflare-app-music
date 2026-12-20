@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import re
@@ -51,6 +52,70 @@ STYLE = "Contemporary anime electronic pop with syncopated drums and sharp synth
 
 
 class DuetTest(unittest.TestCase):
+    def test_duet_mcp_names_share_timeline_receipts_and_track_scope(self) -> None:
+        from verdantflare_music_mcp import server
+
+        submitted = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/health":
+                return httpx.Response(200, json={"status": "ok"})
+            if path == "/v1/model_inventory":
+                model = {"name": "acestep-v15-base", "is_loaded": True}
+                return httpx.Response(200, json={"code": 200, "data": {"models": [model]}})
+            if path == "/release_task":
+                submitted.append(request.content)
+                return httpx.Response(200, json={"code": 200, "data": {"task_id": f"task-{len(submitted)}"}})
+            if path == "/query_result":
+                key = json.loads(request.content)["task_id_list"][0]
+                result = json.dumps([{"file": f"/audio/{key}.wav"}])
+                return httpx.Response(200, json={"code": 200, "data": [{"task_id": key, "status": 1, "result": result}]})
+            if path.startswith("/audio/"):
+                return httpx.Response(200, content=wav(24, int(path[-5]) * 1000))
+            raise AssertionError(path)
+
+        with tempfile.TemporaryDirectory() as directory, httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            store = ArtifactStore(Path(directory))
+            urls = ServiceURLs("http://music", "http://uvr", "http://rvc", "http://align", "http://mix", music_editor="http://ace")
+            engine = MusicExecutor(store, urls, client)
+            tasks = server.TaskStore(store)
+
+            def call(name, **args):
+                result = asyncio.run(server.mcp.call_tool(name, {"project_id": "duet", **args})).structured_content
+                self.assertEqual(result["project_id"], "duet")
+                self.assertEqual(result["operation"], name.removeprefix("music."))
+                return [store.get(item["artifact_id"], "duet") for item in result["artifacts"]]
+
+            with mock.patch.dict("os.environ", {"ACESTEP_OPERATOR_MCP_URL": ""}), mock.patch.multiple(
+                server, executor=engine, store=store, tasks=tasks, ratings=tasks.ratings
+            ):
+                args = dict(lines=[line.model_dump() for line in lines()], bpm=120, style=STYLE, candidate_number=1)
+                plan = call("music.duet.plan", **args)[0]
+                original = call("duet.plan", **args)[0]
+                self.assertEqual(plan.sha256, original.sha256)
+                self.assertFalse(submitted)
+                source = {"plan_asset_id": plan.artifact_id}
+                receipt, backing = call("music.duet.instrumental", **source)
+                resumed = call("duet.instrumental", **source, resume_task_asset_id=receipt.artifact_id)
+                self.assertEqual(resumed[0].artifact_id, receipt.artifact_id)
+                self.assertEqual(len(submitted), 1)
+                source["instrumental_asset_id"] = backing.artifact_id
+                female = call("music.duet.vocal", voice="female", **source)[2]
+                male = call("duet.vocal", voice="male", **source)[2]
+                self.assertIn("Female", female.filename)
+                self.assertIn("Male", male.filename)
+                self.assertNotEqual(female.sha256, male.sha256)
+                tracks = dict(source, female_asset_id=female.artifact_id, male_asset_id=male.artifact_id)
+                preview = call("music.duet.preview", **tracks)[0]
+                self.assertEqual(preview.sha256, call("duet.preview", **tracks)[0].sha256)
+                self.assertEqual(preview.filename, "Duet_Candidate_1.wav")
+                for record in (plan, backing, female, male, preview):
+                    with self.assertRaises(ArtifactNotFound):
+                        store.read(record.artifact_id, "different")
+                self.assertEqual(len(submitted), 3)
+
+
     def test_plan_and_role_lyrics(self) -> None:
         plan = build_duet_plan(lines(), bpm=120, style=STYLE, candidate_number=4)
         self.assertEqual(plan["duration_seconds"], 24)
