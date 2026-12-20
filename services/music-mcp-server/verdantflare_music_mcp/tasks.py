@@ -13,6 +13,7 @@ import wave
 
 from .artifacts import ArtifactRecord, ArtifactStore
 from .content_rating import ContentRatingStore
+from .tool_names import EXECUTOR
 
 TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -522,6 +523,7 @@ class TaskStore:
         include_nsfw: bool = False,
         include_ui_fields: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
+        operation = EXECUTOR.get(operation, operation)
         items = self.list_tasks(
             include_nsfw=include_nsfw,
             project_id=project_id,

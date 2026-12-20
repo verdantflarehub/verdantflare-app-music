@@ -12,7 +12,6 @@ from typing import Any
 import uuid
 
 from mcp import types
-from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -21,6 +20,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
+from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
 from .review_rules import MUSIC_REVIEW_RULES
 from .artifacts import ArtifactError, ArtifactNotFound, ArtifactRecord, ArtifactStore, require_project_id
 from .content_rating import ContentRatingError, ContentRatingStore, include_nsfw_from_headers
@@ -44,7 +44,7 @@ _DEFAULT_TASKS = task_store
 _DEFAULT_RATINGS = ratings
 executor = MusicExecutor(store, ServiceURLs.from_environment())
 project_audio_importer = ProjectAudioImporter()
-mcp = MCPServer("VerdantFlare Music")
+mcp = MusicServer("VerdantFlare Music")
 
 
 def _active_store() -> ArtifactStore:
@@ -1053,8 +1053,8 @@ def _extract_tools_schema() -> list[dict[str, Any]]:
         name = getattr(t, "name", "")
         desc = getattr(t, "description", "") or ""
         params = getattr(t, "parameters", None) or getattr(t, "input_schema", None) or {}
-        if name:
-            items.append({"name": name, "description": desc, "inputSchema": params})
+        if name and name != AUDIO_IMPORT:
+            items.append({"name": PUBLIC.get(name, name), "description": public_description(desc), "inputSchema": params})
     return items
 
 

@@ -130,6 +130,10 @@ class DashboardAndTasksTest(unittest.TestCase):
 
             tasks = TaskStore(store)
             synced = tasks.list_tasks()
+            old, count = tasks.query_tasks(operation="voice.convert")
+            self.assertEqual(count, 1)
+            current, _ = tasks.query_tasks(operation="music.voice.convert")
+            self.assertEqual([t["task_id"] for t in old], [t["task_id"] for t in current])
             self.assertEqual(len(synced), 2)
 
             exec_inst = MusicExecutor(store, ServiceURLs(None, None, None, None, None, None))
@@ -234,10 +238,10 @@ class DashboardAndTasksTest(unittest.TestCase):
 
                 mcp_resp = client.get("/api/mcp/status", headers=auth_headers)
                 self.assertEqual(mcp_resp.status_code, 200)
-                self.assertEqual(len(mcp_resp.json()["tools"]), 30)
+                self.assertEqual(len(mcp_resp.json()["tools"]), 29)
                 dash_mcp_resp = client.get("/dashboard/api/mcp")
                 self.assertEqual(dash_mcp_resp.status_code, 200)
-                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 30)
+                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 29)
 
                 # 5. Audio preview & lossless chunk download
                 prev_resp = client.get(f"/api/artifacts/{rec.artifact_id}/preview", headers=auth_headers)

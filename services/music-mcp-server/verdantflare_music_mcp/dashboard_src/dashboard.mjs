@@ -55,20 +55,20 @@ const DEFAULT_MODELS = [
     title: "ACE-Step 1.5",
     modelId: "acestep-v15-base-local",
     status: "on_demand",
-    desc: "负责局部区间条件重绘（music.redraw，重绘区间 ≤ 60s）与双人对唱分轨编排（duet.instrumental 无需参考音频，duet.vocal 接收 1 轨伴奏生成单轨人声），支持按需唤醒推理。",
+    desc: "负责局部区间条件重绘（music.redraw，重绘区间 ≤ 60s）与双人对唱分轨编排（music.duet.instrumental 无需参考音频，music.duet.vocal 接收 1 轨伴奏生成单轨人声），支持按需唤醒推理。",
     specLine: "48kHz WAV · 歌词结构驱动 · 重绘 ≤ 60s",
     caps: ["DUET · 双人对唱", "R2M · 局部重绘"],
-    refQuota: "duet.instrumental 无需参考音频 / duet.vocal 接收 1 轨伴奏生成单轨人声 / music.redraw 接收 1 轨源音频（重绘区间 ≤ 60s）",
+    refQuota: "music.duet.instrumental 无需参考音频 / music.duet.vocal 接收 1 轨伴奏生成单轨人声 / music.redraw 接收 1 轨源音频（重绘区间 ≤ 60s）",
     maxSize: "≤ 50MB",
     outputSpecs: ["48kHz", "30–240S", "WAV"],
     tools: [
       "music.redraw",
       "music.conditioning_check",
       "music.extend_resume",
-      "duet.plan",
-      "duet.instrumental",
-      "duet.vocal",
-      "duet.preview",
+      "music.duet.plan",
+      "music.duet.instrumental",
+      "music.duet.vocal",
+      "music.duet.preview",
     ],
     teamScope: "局部时间窗重绘 (R2M, ≤ 60s)、双人分唱蓝图规划、统一伴奏主干与分角色单轨干声生成 (DUET) · 48kHz WAV",
     vendorScope: "ACE-Step v1.5 Base · 多段落歌词驱动编曲与局部条件重绘",
@@ -106,7 +106,7 @@ const DEFAULT_MODELS = [
     refQuota: "输入整曲音频 1 轨（分离 48kHz / 24-bit 伴奏 + 干声 + 诊断轨）",
     maxSize: "≤ 50MB",
     outputSpecs: ["48kHz", "≤ 600S", "WAV"],
-    tools: ["stems.separate"],
+    tools: ["music.stems.separate"],
     teamScope: "伴奏/人声分离与独立混响剥离 (STEM) · 48kHz / 24-bit WAV",
     vendorScope: "MelBand RoFormer Big Beta4 + Dereverb 级联管线（可选和声分离受 UVR5_BACKING_MODEL_FILENAME 控制）",
     voices: [],
@@ -124,7 +124,7 @@ const DEFAULT_MODELS = [
     refQuota: "输入洁净人声干声 1–2 轨",
     maxSize: "≤ 50MB",
     outputSpecs: ["40kHz", "≤ 600S", "WAV"],
-    tools: ["voice.convert", "voice.prepare", "voice.train"],
+    tools: ["music.voice.convert", "music.voice.prepare", "music.voice.train"],
     teamScope: "角色声线转换、训练集切片清洗与 RVC 权重训练 (RVC) · 40kHz WAV",
     vendorScope: "Retrieval-based Voice Conversion v2 (HuBERT + RMVPE 基频提取)",
     voices: [
@@ -145,7 +145,7 @@ const DEFAULT_MODELS = [
     refQuota: "人声干声 1 轨 + 中文（zh）净版歌词文本 1 份",
     maxSize: "≤ 50MB",
     outputSpecs: ["16kHz+", "≤ 600S", "LRC (zh)"],
-    tools: ["lyrics.align"],
+    tools: ["music.lyrics.align"],
     teamScope: "人声干声与中文（zh）净版歌词强制时间轴对齐 (LRC) · 导出 Aligned_Lyrics.lrc",
     vendorScope: "stable-whisper (Whisper Small) 中文行级强制对齐管线",
     voices: [],
@@ -164,10 +164,10 @@ const DEFAULT_MODELS = [
     maxSize: "≤ 50MB",
     outputSpecs: ["48kHz", "≤ 600S", "WAV"],
     tools: [
-      "mix.master",
-      "mix.render",
-      "voice.tune",
-      "voice.process",
+      "music.mix.master",
+      "music.mix.render",
+      "music.voice.tune",
+      "music.voice.process",
       "music.instrument_render",
       "music.production_capabilities",
       "music.production_status",
@@ -230,8 +230,7 @@ const MCP_GROUPS = [
   {
     title: "1. 工作流预检、素材导入与任务治理",
     tools: [
-      ["workflow.preflight", "下游模型服务在线探测、声线可用性与局部重绘能力预检"],
-      ["asset.import", "S3 授权音频素材 SHA-256 校验与项目持久化导入"],
+      ["music.workflow.preflight", "下游模型服务在线探测、声线可用性与局部重绘能力预检"],
       ["music.status", "查询音乐任务运行状态与产物元数据"],
       ["music.result", "获取已完成音乐任务的音频产物、对齐 LRC 与下载路径"],
       ["music.list", "分页列举项目音乐任务与持久化产物列表"],
@@ -250,31 +249,31 @@ const MCP_GROUPS = [
   {
     title: "3. 双人对唱编排",
     tools: [
-      ["duet.plan", "双人分唱段落切分与对唱时间轴蓝图规划 [DUET]"],
-      ["duet.instrumental", "ACE-Step 1.5 对唱统一伴奏主干生成（无需参考音频）[DUET]"],
-      ["duet.vocal", "ACE-Step 1.5 接收 1 轨伴奏生成角色女声 / 男声独立单轨干声 [DUET]"],
-      ["duet.preview", "双人干声与伴奏对齐试听合成 [DUET]"],
+      ["music.duet.plan", "双人分唱段落切分与对唱时间轴蓝图规划 [DUET]"],
+      ["music.duet.instrumental", "ACE-Step 1.5 对唱统一伴奏主干生成（无需参考音频）[DUET]"],
+      ["music.duet.vocal", "ACE-Step 1.5 接收 1 轨伴奏生成角色女声 / 男声独立单轨干声 [DUET]"],
+      ["music.duet.preview", "双人干声与伴奏对齐试听合成 [DUET]"],
     ],
   },
   {
     title: "4. 分轨分离与去混响",
-    tools: [["stems.separate", "UVR5 MelBand RoFormer + Dereverb 48kHz / 24-bit 伴奏与干声分离 [STEM]"]],
+    tools: [["music.stems.separate", "UVR5 MelBand RoFormer + Dereverb 48kHz / 24-bit 伴奏与干声分离 [STEM]"]],
   },
   {
     title: "5. RVC 声线准备、训练与转换",
     tools: [
-      ["voice.prepare", "干声切片清洗与 RVC 确定性训练集构建 [RVC]"],
-      ["voice.train", "RVC v2 角色人声权重与索引训练 [RVC]"],
-      ["voice.convert", "使用已安装音色 ID 转换主唱干声（40kHz / rmvpe）[RVC]"],
+      ["music.voice.prepare", "干声切片清洗与 RVC 确定性训练集构建 [RVC]"],
+      ["music.voice.train", "RVC v2 角色人声权重与索引训练 [RVC]"],
+      ["music.voice.convert", "使用已安装音色 ID 转换主唱干声（40kHz / rmvpe）[RVC]"],
     ],
   },
   {
     title: "6. WORLD 修音、VF Synth 与 Production DSP",
     tools: [
-      ["voice.tune", "WORLD 引擎独立音高修音与共振峰保持 [WORLD / TUNE]"],
-      ["voice.process", "Production DSP 有序人声效果链与 Vocoder 调制 [Production DSP / FX]"],
+      ["music.voice.tune", "WORLD 引擎独立音高修音与共振峰保持 [WORLD / TUNE]"],
+      ["music.voice.process", "Production DSP 有序人声效果链与 Vocoder 调制 [Production DSP / FX]"],
       ["music.instrument_render", "VF Synth 基于 MIDI 音符、包络与滤波器渲染合成器分轨 [VF Synth / SYNTH]"],
-      ["mix.render", "Production DSP 多轨显式预混（不含自动母带压限）[Production DSP / MIX]"],
+      ["music.mix.render", "Production DSP 多轨显式预混（不含自动母带压限）[Production DSP / MIX]"],
       ["music.production_capabilities", "读取 WORLD / VF Synth / Production DSP 实时 JSON Schema 与参数上限"],
       ["music.production_status", "查询异步 Production DSP 作业状态与持久化产物"],
       ["music.production_cancel", "取消排队中或运行中的异步 Production DSP 作业"],
@@ -283,8 +282,8 @@ const MCP_GROUPS = [
   {
     title: "7. 歌词强制对齐与母带混音",
     tools: [
-      ["lyrics.align", "stable-whisper (Whisper Small) 中文（zh）歌词逐行强制对齐并导出 Aligned_Lyrics.lrc [LRC]"],
-      ["mix.master", "Pedalboard + FFmpeg 多轨均衡/混响/压限与 -14 LUFS 母带交付 [MIX]"],
+      ["music.lyrics.align", "stable-whisper (Whisper Small) 中文（zh）歌词逐行强制对齐并导出 Aligned_Lyrics.lrc [LRC]"],
+      ["music.mix.master", "Pedalboard + FFmpeg 多轨均衡/混响/压限与 -14 LUFS 母带交付 [MIX]"],
     ],
   },
 ];
@@ -372,7 +371,7 @@ function normalizeTask(raw) {
   const channels = raw.channels || "Stereo";
   const format =
     raw.format ||
-    (raw.operation === "lyrics.align" ? "LRC (zh)" : "WAV");
+    (["lyrics.align", "music.lyrics.align"].includes(raw.operation) ? "LRC (zh)" : "WAV");
   const rawAudioLen =
     raw.audio_length && raw.audio_length !== "—"
       ? String(raw.audio_length).replace(/s$/i, "S")
@@ -1285,7 +1284,7 @@ async function renderTaskDetail(taskId) {
       $("#detailRefAudioBody").innerHTML = `
         <div class="ref-empty-box">
           <span>未传入参考音频或分轨干声（0 / 4 轨）</span>
-          <small>不同模型支持上限不同：Pedalboard / Production DSP 混音支持伴奏与人声多轨输入，ACE-Step 1.5（duet.instrumental 无需参考音频 / duet.vocal 接收 1 轨伴奏生成单轨人声 / music.redraw 接收 1 轨源音频且重绘区间 ≤ 60s），RVC / UVR5 支持 1 轨源音频，MiniMax Music 3 纯文生 T2M 为 0 轨</small>
+          <small>不同模型支持上限不同：Pedalboard / Production DSP 混音支持伴奏与人声多轨输入，ACE-Step 1.5（music.duet.instrumental 无需参考音频 / music.duet.vocal 接收 1 轨伴奏生成单轨人声 / music.redraw 接收 1 轨源音频且重绘区间 ≤ 60s），RVC / UVR5 支持 1 轨源音频，MiniMax Music 3 纯文生 T2M 为 0 轨</small>
         </div>
       `;
     }

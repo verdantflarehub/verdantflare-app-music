@@ -1,0 +1,44 @@
+"""Public music names. Task storage and executor keys remain stable across upgrades."""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+LEGACY_NAMES = (
+    "duet.instrumental", "duet.plan", "duet.preview", "duet.vocal",
+    "lyrics.align", "mix.master", "mix.render", "stems.separate",
+    "voice.convert", "voice.prepare", "voice.process", "voice.train",
+    "voice.tune", "workflow.preflight",
+)
+PUBLIC = {name: "music." + name for name in LEGACY_NAMES}
+EXECUTOR = {public: old for old, public in PUBLIC.items()}
+AUDIO_IMPORT = "asset.import"
+_REFERENCE = re.compile(r"(?<![\w.])(" + "|".join(map(re.escape, LEGACY_NAMES)) + r")(?![\w.])")
+_log = logging.getLogger(__name__)
+
+
+def public_description(description: str) -> str:
+    return _REFERENCE.sub(lambda match: PUBLIC[match.group()], description)
+
+
+class MusicServer(MCPServer):
+    async def list_tools(self):
+        tools = await super().list_tools()
+        return [
+            tool.model_copy(update={
+                "name": PUBLIC.get(tool.name, tool.name),
+                "description": public_description(tool.description or ""),
+            })
+            for tool in tools if tool.name != AUDIO_IMPORT
+        ]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        # Resolve exactly once, before validation. Never retry on a handler error.
+        operation = EXECUTOR.get(name, name)
+        if operation in PUBLIC or operation == AUDIO_IMPORT:
+            _log.info("music_call requested=%s canonical=%s operation=%s",
+                      name, PUBLIC.get(operation, operation), operation)
+        return await super().call_tool(operation, arguments, context)
