@@ -28,6 +28,7 @@ from .dashboard import MusicDashboard
 from .duet import DuetLine
 from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
+from .master_requests import master_once
 from . import score_cover as _score_cover
 from .project_audio import ProjectAudioImporter
 from .results import artifact_result, structured_result
@@ -861,7 +862,8 @@ def mix_master(
     vocal_mode: str = "solo",
 ) -> types.CallToolResult:
     """Mix and master approved project artifacts with aligned LRC text into final delivery artifacts."""
-    records = executor.master(
+    records = master_once(
+        executor, _active_tasks(), MUSIC_CALLER.get(),
         project_id=project_id,
         instrumental_asset_id=instrumental_asset_id,
         vocal_asset_id=vocal_asset_id,
