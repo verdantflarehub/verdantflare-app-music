@@ -26,7 +26,7 @@
 #songStudio :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #songStudio :is(button,a){cursor:pointer;text-decoration:none;font-size:12px}
 #songStudio :is(button:not(:disabled):hover,a:hover,button[aria-pressed=true]){border-color:var(--accent);color:var(--accent)}
-#songStudio input[type=range]{padding:0}
+#songStudio input[type=range]{padding:0;margin-inline:0}
 .song-settings label{flex:1;min-width:0}
 .song-settings input{display:block;margin-top:6px}
 #songStudio footer{padding:12px 15px;border-top:1px solid var(--line);font-size:12px}
