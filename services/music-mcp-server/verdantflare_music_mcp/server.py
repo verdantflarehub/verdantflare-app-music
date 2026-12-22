@@ -29,6 +29,7 @@ from .duet import DuetLine
 from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
 from .master_requests import master_once
+from . import song_requests
 from . import score_cover as _score_cover
 from .project_audio import ProjectAudioImporter
 from .results import artifact_result, structured_result
@@ -309,9 +310,18 @@ def music_generate(
     candidate_number: int,
     seed: int = 7,
     max_duration_seconds: float = 200.0,
+    request_id: str | None = None,
 ) -> types.CallToolResult:
     """Generate one approved Music3 candidate and preserve its natural ending within the duration cap."""
     op_url = os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip()
+    if request_id is not None:
+        if not op_url:
+            raise ValueError("local Music3 operator unavailable")
+        return structured_result(song_requests.receipt(
+            _active_store(), MUSIC_CALLER.get(), project_id, request_id, generate=music_generate,
+            params={"lyrics": lyrics, "instructions": instructions, "candidate_number": candidate_number,
+                    "seed": seed, "max_duration_seconds": max_duration_seconds},
+        ))
     if op_url:
         project = require_project_id(project_id)
         if not lyrics.strip() or not instructions.strip():
@@ -968,8 +978,22 @@ def music_rate_content(
 
 
 @mcp.tool(name="music.status")
-def music_status(task_id: str) -> types.CallToolResult:
-    """Query status and metadata of a music task (NSFW tasks return NOT_FOUND)."""
+def music_status(task_id: str | None = None, project_id: str | None = None,
+                 request_id: str | None = None, creation_spec: bool = False) -> types.CallToolResult:
+    """Read a task, look up one's song request in a project, or inspect the local creation contract."""
+    if creation_spec and not (task_id or project_id or request_id):
+        return structured_result(song_requests.capabilities(bool(os.getenv("MUSIC3_OPERATOR_MCP_URL", "").strip())))
+    if creation_spec or (task_id and (project_id or request_id)):
+        raise ValueError("choose one status locator")
+    if not task_id:
+        if not project_id or not request_id:
+            raise ValueError("missing song locator")
+        data = song_requests.receipt(_active_store(), MUSIC_CALLER.get(), project_id, request_id)
+        if data.get("task_id"):
+            item = _active_tasks().get_task(data["task_id"], include_nsfw=False)
+            if item.get("project_id") != project_id or item.get("operation") != "music.generate":
+                raise TaskNotFound("song unavailable")
+        return structured_result(data)
     task = _active_tasks().get_task(task_id, include_nsfw=False)
     arts = task.get("artifacts", [])
     return structured_result(

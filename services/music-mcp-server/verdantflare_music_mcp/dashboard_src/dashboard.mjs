@@ -291,7 +291,7 @@ const MCP_GROUPS = [
 const STATUS_LIST = ["全部", "排队中", "处理中", "已完成", "失败", "已取消"];
 
 let tasks = [];
-let models = DEFAULT_MODELS.map(enrichModel);
+let models = [];
 let mcpStatus = null;
 let currentStatus = "全部";
 let currentViewMode = "gallery";
@@ -520,6 +520,7 @@ function initThemeAndBridge() {
     const parseSdkPath = (p) => {
       if (typeof p !== "string") return null;
       const pathname = p.split("?")[0];
+      if (pathname === "/studio") return "studio";
       if (pathname === "/models") return "models";
       if (pathname === "/mcp") return "mcp";
       if (pathname.startsWith("/tasks/") && pathname.length > 7) return `task=${pathname.slice(7)}`;
@@ -557,7 +558,7 @@ function initThemeAndBridge() {
       refreshDashboardData(true);
     });
     sdk?.lifecycle?.onDeactivated?.(() => {
-      isPageActive = false; resetAudioPreview();
+      isPageActive = false; resetAudioPreview(); song.hide();
     });
   } catch {}
 
@@ -824,10 +825,10 @@ function renderModelsSection() {
     $("#modelSummaryLine").textContent = `当前展示 ${channelSet.size} 个渠道 · ${filtered.length} 个模型`;
   }
   if ($("#tabModelCount")) {
-    $("#tabModelCount").textContent = String(models.length);
+    if (models.length === 0) $("#tabModelCount").textContent = "";
   }
   if ($("#modelSummaryBadge")) {
-    $("#modelSummaryBadge").textContent = `Snapshot · ${totalChannelCount} 渠道 / ${models.length} 项`;
+    $("#modelSummaryBadge").textContent = models.length ? `Snapshot · ${totalChannelCount} 渠道 / ${models.length} 项` : "暂无可用目录";
   }
 
   const container = $("#modelChannelSections");
@@ -1353,6 +1354,7 @@ async function renderTaskDetail(taskId) {
   notifyResize();
 }
 
+const song = createSongStudio();
 let currentRoute = location.hash.slice(1) || "tasks";
 
 function syncRoute(nextRoute, notifyHost = true) {
@@ -1360,7 +1362,7 @@ function syncRoute(nextRoute, notifyHost = true) {
     currentRoute = nextRoute;
     if (notifyHost) {
       const sdkPath =
-        nextRoute === "models"
+        nextRoute === "studio" ? "/studio" : nextRoute === "models"
           ? "/models"
           : nextRoute === "mcp"
             ? "/mcp"
@@ -1376,6 +1378,8 @@ function syncRoute(nextRoute, notifyHost = true) {
   }
   const rawHash = currentRoute || "tasks";
 
+  $("#songStudio").hidden = rawHash !== "studio";
+  if (rawHash === "studio") song.show(); else song.hide();
   if (rawHash.startsWith("task=")) {
     const taskId = decodeURIComponent(rawHash.slice(5));
     if ($("#appBreadcrumb")) $("#appBreadcrumb").hidden = false;
@@ -1392,12 +1396,12 @@ function syncRoute(nextRoute, notifyHost = true) {
   resetAudioPreview();
   if ($("#titleEditBar")) $("#titleEditBar").hidden = true;
 
-  if ($("#appBreadcrumb")) $("#appBreadcrumb").hidden = false;
+  if ($("#appBreadcrumb")) $("#appBreadcrumb").hidden = true;
   if ($("#appHeader")) $("#appHeader").hidden = false;
   if ($("#appTabs")) $("#appTabs").hidden = false;
   $("#sectionTaskDetail").hidden = true;
 
-  const tab = ["tasks", "models", "mcp"].includes(rawHash) ? rawHash : "tasks";
+  const tab = ["tasks", "studio", "models", "mcp"].includes(rawHash) ? rawHash : "tasks";
   document.querySelectorAll(".app-tab").forEach((el) => {
     const active = el.dataset.tab === tab;
     el.classList.toggle("active", active);
@@ -1443,10 +1447,13 @@ async function refreshDashboardData(silent = false) {
     }
     if (Array.isArray(dashData?.tasks)) {
       tasks = dashData.tasks.map(normalizeTask);
+      $("#tabTaskCount").hidden = false;
+      $("#tabTaskCount").textContent = String(tasks.length);
       updateProjectFilterOptions();
     }
-    if (Array.isArray(catalogData?.models) && catalogData.models.length > 0) {
+    if (Array.isArray(catalogData?.models)) {
       models = catalogData.models.map(enrichModel);
+      $("#tabModelCount").textContent = String(models.length);
     }
     if (mcpData) {
       mcpStatus = mcpData;

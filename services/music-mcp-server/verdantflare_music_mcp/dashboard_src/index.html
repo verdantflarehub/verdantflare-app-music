@@ -20,23 +20,51 @@
     <!-- Global Status / Backoff Banner -->
     <div class="status-banner backoff-banner" id="statusBanner" hidden></div>
 
-    <!-- Tier 2: App Heading (Hidden when entering Task Detail view, matching Video MCP & Image MCP) -->
-    <header id="appHeader" class="studio-app-heading">
-      <div>
-        <h1>Music MCP</h1>
-        <p>生成整曲音乐、双人对唱、分离人声伴奏、转换角色声线与母带混音。</p>
-      </div>
-      <div class="creation-actions">
-        <span class="physics-pill tabular-nums" id="appVersionBadge">Music MCP · v0.12.4</span>
-      </div>
+    <header id="appHeader" class="media-head">
+      <div class="media-brand"><strong title="Music MCP · v0.13.0">Music MCP</strong><small>音乐生成与编辑</small></div>
+      <nav id="appTabs" class="media-tabs" aria-label="Music MCP 一级导航">
+        <a class="app-tab media-tab active" data-tab="tasks" href="#tasks" aria-current="page">我的作品 <span class="work-count" id="tabTaskCount" hidden></span></a>
+        <a class="app-tab media-tab" data-tab="studio" href="#studio">创建与编辑</a>
+        <a class="app-tab media-tab" data-tab="models" href="#models">模型 <span id="tabModelCount"></span></a>
+        <a class="app-tab media-tab" data-tab="mcp" href="#mcp">MCP <span id="tabMcpCount"></span></a>
+      </nav>
     </header>
-
-    <!-- Tier 3: Primary Underline Business Tabs (Hidden when entering Task Detail view) -->
-    <nav id="appTabs" class="studio-app-tabs" aria-label="Music MCP 一级导航">
-      <a class="app-tab active" data-tab="tasks" href="#tasks" aria-current="page">任务 <span class="tab-count tabular-nums" id="tabTaskCount">0</span></a>
-      <a class="app-tab" data-tab="models" href="#models">模型 <span class="tab-count tabular-nums" id="tabModelCount">6</span></a>
-      <a class="app-tab" data-tab="mcp" href="#mcp">MCP <span class="tab-count tabular-nums" id="tabMcpCount">26</span></a>
-    </nav>
+    <section id="songStudio" hidden aria-label="音乐创作">
+      <form id="songForm">
+        <div class="writing-stack">
+          <div class="song-line"><h2>歌曲生成</h2><small>个人创作空间</small></div>
+          <div class="song-line"><label>服务商</label><span>MiniMax</span></div>
+          <div class="song-line"><label>模型</label><strong>MiniMax Music 3</strong><small>本地 · 整曲</small></div>
+          <div class="song-line"><label for="songLyrics">歌词</label><small id="songCount"></small></div>
+          <textarea id="songLyrics" required placeholder="写下歌词，用 [Verse] 和 [Chorus] 区分段落…"></textarea>
+          <div class="song-line"><label for="songStyle">风格与演唱</label><small id="styleCount"></small></div>
+          <textarea rows="3" id="songStyle" required placeholder="描述曲风、节奏、乐器和声线…"></textarea>
+          <label class="song-line">时长上限 <output id="songDuration"></output></label>
+          <input type="range" aria-label="时长上限（秒）" id="songSeconds" disabled>
+          <div class="song-line song-settings">
+            <label>候选序号<input id="songCandidate" type="number" required value="1"></label>
+            <label>种子 · 可选<input id="songSeed" type="number" placeholder="模型默认"></label>
+          </div>
+          <small>一次只生成一首。歌曲可能自然结束，不会强行补足时长。</small>
+          <p id="songMessage" role="status"></p>
+        </div>
+        <footer class="song-line"><span id="songSummary">正在读取规格</span><button type="submit" disabled>生成歌曲</button></footer>
+      </form>
+      <div class="song-output">
+        <div class="song-line"><h2>试听</h2><button type="button" id="songRefresh">刷新</button></div>
+        <section class="song-stage">
+          <div class="song-player">
+            <small>MiniMax Music 3 · 本地</small>
+            <h3 id="songTitle">从一段歌词开始</h3>
+            <p id="songTip">填写歌词和音乐风格，选择时长上限。</p>
+            <canvas id="songWave" width="1000" height="160" hidden></canvas>
+            <audio id="songPlayer" controls hidden></audio>
+            <div class="song-line"><button id="songDetail" hidden>查看详情</button><a id="songDownload" hidden>下载 WAV</a></div>
+          </div>
+        </section>
+        <h2>最近生成</h2><div id="songRecent"></div>
+      </div>
+    </section>
 
     <!-- ==================================================================
          1. 任务页 (#tasks，默认应用首页)
@@ -207,7 +235,7 @@
           <h2>模型目录（分渠道展示）</h2>
           <p>分渠道展示音乐与声学模型，不重复外层渠道名、不展示无业务的查看按钮；统一呈现支持能力（T2M / R2M / DUET / STEM / RVC / LRC / MIX / WORLD / VF Synth / Production DSP）、参考音频配额、RVC 已安装角色声线、单任务最大容量（≤ 50MB）与底部 3 项输出规格胶囊。</p>
         </div>
-        <span class="physics-pill tabular-nums" id="modelSummaryBadge">Snapshot · 1 渠道 / 6 项</span>
+        <span class="physics-pill tabular-nums" id="modelSummaryBadge">正在读取模型目录</span>
       </div>
 
       <div class="toolbar">

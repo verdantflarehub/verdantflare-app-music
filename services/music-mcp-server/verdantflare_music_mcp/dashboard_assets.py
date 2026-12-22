@@ -43,8 +43,10 @@ def build(source: Path | str, output: Path | str, version: str = __version__) ->
         return path
 
     css_text = (source_path / "dashboard.css").read_text(encoding="utf-8").replace("\r\n", "\n")
+    css_text += "\n" + (source_path / "creation.css").read_text(encoding="utf-8")
     css = asset("dashboard.css", css_text.encode("utf-8"))
     code = (source_path / "dashboard.mjs").read_text(encoding="utf-8").replace("\r\n", "\n")
+    code = (source_path / "creation.mjs").read_text(encoding="utf-8") + "\n" + code
     entry = asset("dashboard.mjs", code.encode("utf-8"))
     html = (source_path / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
     html = re.sub(r"Music MCP · v\d+\.\d+\.\d+", f"Music MCP · v{version}", html)
@@ -72,7 +74,7 @@ def build(source: Path | str, output: Path | str, version: str = __version__) ->
             "sdkMajor": 1,
             "minimumSdkVersion": "1.2.0",
             "requiredCapabilities": ["app.request", "navigation.request"],
-            "optionalCapabilities": ["artifact.read", "navigation.openApp"],
+            "optionalCapabilities": ["artifact.read", "navigation.openApp", "music.creation"],
             "appApiPolicyRef": "music-mcp-dashboard-v1",
             "keepAlive": True,
         },

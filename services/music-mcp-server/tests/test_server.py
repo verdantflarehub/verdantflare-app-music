@@ -123,6 +123,7 @@ class ServerTest(unittest.TestCase):
                     "require_score_cover",
                 },
                 "music.generate": {
+                    "request_id",
                     "project_id",
                     "lyrics",
                     "instructions",
@@ -215,7 +216,7 @@ class ServerTest(unittest.TestCase):
                     "evaluator_model",
                     "project_id",
                 },
-                "music.status": {"task_id"},
+                "music.status": {"task_id", "project_id", "request_id", "creation_spec"},
                 "music.result": {"task_id"},
                 "music.list": {"project_id", "operation", "status", "limit", "offset"},
             },
