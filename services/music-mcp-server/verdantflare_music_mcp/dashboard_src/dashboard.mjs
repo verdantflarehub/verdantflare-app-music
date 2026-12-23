@@ -644,6 +644,13 @@ function renderTaskSection() {
     const count = st === "全部" ? base.length : base.filter((x) => x.status === st).length;
     return `<button type="button" class="tabular-nums ${currentStatus === st ? "active" : ""}" data-status="${esc(st)}">${esc(st)} (${count})</button>`;
   }).join("");
+  if (sdk) {
+    const shared = document.createElement('button')
+    shared.type = 'button'
+    shared.textContent = '组织公开'
+    shared.onclick = () => sdk.capabilities.call('music.creation', {action:'gallery'})
+    $("#statusPills").append(shared)
+  }
 
   if (filtered.length === 0) {
     $("#taskGallery").innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">当前筛选条件下暂无音乐任务记录</div>`;

@@ -1,40 +1,65 @@
-// CSS allocates spare height. The handle adds a minimum only; it never pins
-// the rest of the form or prevents a larger viewport from filling the panel.
-function fitWritingArea(input) {
-  const grip = input.ownerDocument.createElement('button')
-  grip.type = 'button'
-  grip.className = 'write-grip'
-  grip.title = '拖动或用上下键调整高度，双击或按 Home 恢复自适应'
-  grip.setAttribute('aria-label', grip.title)
+function setupSharing(footer) {
+  const box = footer.ownerDocument.createElement('div')
+  box.className = 'vf-share'
+  box.innerHTML = '<label><input type="checkbox" autocomplete="off">向组织公开本次成品</label><div role="status"></div>'
+  const check = box.querySelector('input')
+  const note = box.querySelector('[role=status]')
+  check.checked = false
+  check.onchange = () => {
+    note.textContent = check.checked ? '当前组织成员可查看本次全部成品，不含提示词和参考素材。' : ''
+  }
+  footer.querySelector('button').before(box)
+  function reset() {
+    check.checked = false
+    note.textContent = ''
+  }
+  return {
+    reset,
+    take() {
+      const publish = check.checked
+      reset()
+      return publish ? { share: true } : {}
+    },
+    received(row) {
+      if (row?.privateOnly) note.textContent = '尚未公开，仅本人可见。在“我的作品 → 组织公开”重试，不会重新生成。'
+    }
+  }
+}
+
+function setupWriting(input, counter) {
+  const hint = input.ownerDocument.createElement('small')
+  hint.className = 'vf-writing-hint'
+  hint.setAttribute('role', 'status')
+  counter.parentElement.after(hint)
   input.classList.add('write-main')
-  input.after(grip)
-  let drag
-  const resize = height => {
-    const value = Math.min(3000, Math.round(height))
-    if (value <= 96) input.style.removeProperty('--write-min')
-    else input.style.setProperty('--write-min', value + 'px')
-    grip.textContent = value > 96 ? '恢复自适应' : ''
-  }
-  grip.onpointerdown = event => {
-    if (event.button !== 0) return
-    drag = { start: event.clientY, height: input.offsetHeight }
-    grip.setPointerCapture(event.pointerId)
-  }
-  grip.onpointermove = event => {
-    if (drag && Math.abs(event.clientY - drag.start) > 3) {
-      drag.moved = true
-      resize(drag.height + event.clientY - drag.start)
+  let saved = input.value, composing = false, rejected = false
+  const count = () => Array.from(input.value).length
+  const update = (limit = 5000) => {
+    const size = count()
+    const cap = Math.min(limit, 5000)
+    if (!composing && size <= 5000 && saved !== input.value) {
+      saved = input.value
+      rejected = false
     }
+    counter.textContent = size + '/5000'
+    hint.textContent = rejected ? '本次输入超过 5000 字，已保留原文。' :
+      size > cap ? '当前上限 ' + cap + ' 字，已超出 ' + (size - cap) + ' 字。' :
+      cap < 5000 ? '当前模型最多提交 ' + cap + ' 字' : ''
+    hint.classList.toggle('is-error', rejected || size > cap)
+    return composing || size > cap
   }
-  grip.onlostpointercapture = () => { drag = null }
-  grip.onpointerup = () => { if (drag && !drag.moved) resize(0) }
-  grip.ondblclick = () => resize(0)
-  grip.onkeydown = e => {
-    if (['ArrowDown','ArrowUp','Home','Enter',' '].includes(e.key)) {
-      e.preventDefault()
-      resize(e.key === 'ArrowDown' ? input.offsetHeight + 48 : e.key === 'ArrowUp' ? input.offsetHeight - 48 : 0)
-    }
-  }
+  input.addEventListener('compositionstart', () => { composing = true })
+  input.addEventListener('compositionend', () => {
+    composing = false
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  input.addEventListener('input', () => {
+    if (composing) return
+    rejected = count() > 5000
+    if (rejected) input.value = saved
+  }, true)
+  update()
+  return update
 }
 
 function createSongStudio() {
@@ -45,7 +70,8 @@ function createSongStudio() {
   const submit = form.querySelector("[type=submit]")
   const call = (action, args = {}) => sdk.capabilities.call("music.creation", {action, ...args})
   let visible = false, locked = true, busy = false, spec, timer, version = 0, playId = 0, url, selected
-  fitWritingArea(lyrics)
+  const sharing = setupSharing(form.querySelector('footer'))
+  const checkWriting = setupWriting(lyrics, el("Count"))
   // Keep drag state inside the mounted application; no document listeners.
   function setupSplit(desk, form) {
     desk.classList.add('vf-desk')
@@ -180,13 +206,13 @@ function createSongStudio() {
   }
   const message = text => { el("Message").textContent = text }
   function check() {
-    el("Count").textContent = lyrics.value.length + (spec ? " / " + spec.lyrics : "")
+    const tooLong = checkWriting(spec?.lyrics)
     document.getElementById("styleCount").textContent = style.value.length + (spec ? " / " + spec.style : "")
     for (const preset of el("Presets").children) preset.setAttribute('aria-pressed', String(seconds.value === preset.value))
     el("Duration").textContent = spec ? seconds.value + " 秒" : "—"
     el("Summary").textContent = spec ? "1 首 · 最长 " + seconds.value + " 秒" : "等待读取规格"
     submit.disabled = locked || busy || !spec?.accepting || !lyrics.value.trim() || !style.value.trim() ||
-      lyrics.value.length > spec.lyrics || style.value.length > spec.style || !form.checkValidity()
+      tooLong || style.value.length > spec.style || !form.checkValidity()
   }
   form.oninput = check
   function stop() {
@@ -283,7 +309,6 @@ function createSongStudio() {
       trigger.querySelector('b').textContent = spec ? "MiniMax Music 3" : "暂无模型"
       el("Presets").replaceChildren()
       if (spec) {
-        lyrics.maxLength = spec.lyrics
         style.maxLength = spec.style
         const start = seconds.disabled ? Math.min(spec.seconds.max,120) : seconds.value
         Object.assign(seconds, {...spec.seconds, step:1, disabled:false, value:start})
@@ -336,8 +361,9 @@ function createSongStudio() {
     check()
     message("正在核对歌词与生成参数…")
     try {
-      const r = await call("submit",{lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
+      const r = await call("submit",{...sharing.take(), lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
         candidate:Number(candidate.value), ...(seed.value ? {seed:Number(seed.value)} : {})})
+      sharing.received(r)
       busy = false
       if (visible) await reload(r.taskId)
       if (r.status === "busy") message("本地引擎正在处理另一首歌曲，本次未派发，请稍后再试。")
