@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import copy_context
 import audioop
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -149,7 +150,7 @@ class MusicDashboard:
 
     async def _run_dashboard(self, fn):
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._dashboard_pool, fn)
+        return await loop.run_in_executor(self._dashboard_pool, copy_context().run, fn)
 
     def _refresh_probe_services_bg(self) -> None:
         try:

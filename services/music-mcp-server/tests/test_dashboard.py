@@ -154,7 +154,11 @@ class DashboardAndTasksTest(unittest.TestCase):
             test_app = Starlette(routes=dash.routes())
             test_app.add_middleware(server.BearerAuthMiddleware, token="secret-token")
 
-            auth_headers = {"Authorization": "Bearer secret-token"}
+            auth_headers = {"Authorization": "Bearer secret-token","X-User-Id":"alice","X-Organization-Id":"org",
+                            "X-VF-Personal-Project":"mengsk-comfort"}
+            def owns(access, project, write):
+                return access.organization == "org" and access.user == "alice" and project == "mengsk-comfort"
+            self.enterContext(mock.patch.object(server.Access, "_verify", owns))
             forged_headers = {
                 "X-User-Id": "forged-user",
                 "X-Organization-Id": "forged-org",
@@ -195,6 +199,15 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(entry_resp.status_code, 200)
                 self.assertIn("Music MCP", entry_resp.text)
 
+                for other in ({"X-User-Id":"bob"}, {"X-Organization-Id":"other"}, {"X-User-Id":""}):
+                    headers = {**auth_headers, **other}
+                    self.assertEqual(client.get("/api/dashboard",headers=headers).json()["tasks"], [])
+                    self.assertEqual(client.get("/api/tasks?project_id=mengsk-comfort",headers=headers).json()["total"],0)
+                    for path in (f"/api/tasks/{seed_task_id}", f"/api/artifacts/{rec.artifact_id}/preview",
+                                 f"/api/artifacts/{rec.artifact_id}/chunk/0"):
+                        self.assertEqual(client.get(path, headers=headers).status_code,404)
+                    for action, data in (("title", {"title":"x"}), ("delete", {}), ("content-rating", {"action":"mark"})):
+                        self.assertEqual(client.post(f"/api/tasks/{seed_task_id}/{action}",headers=headers,json=data).status_code,404)
                 # 2. Dashboard summary API
                 dash_resp = client.get("/api/dashboard", headers=auth_headers)
                 self.assertEqual(dash_resp.status_code, 200)

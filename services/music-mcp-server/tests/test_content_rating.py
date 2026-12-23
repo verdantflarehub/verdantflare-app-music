@@ -143,6 +143,12 @@ class TestMusicMcpAndHttpContentRating(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
+        from unittest.mock import patch
+        from verdantflare_music_mcp.access import Access, CURRENT
+        self.addCleanup(CURRENT.reset, CURRENT.set(Access("org", "user-mengsk")))
+        grant = patch.object(Access, "_verify", return_value=True)
+        grant.start()
+        self.addCleanup(grant.stop)
         self.prev_token = os.environ.get("MUSIC_MCP_BEARER_TOKEN")
         os.environ["MUSIC_MCP_BEARER_TOKEN"] = "test-secret-token"
 
@@ -277,7 +283,7 @@ class TestMusicMcpAndHttpContentRating(unittest.TestCase):
                 project_id="proj-other",
             )
 
-        headers = {"Authorization": "Bearer test-secret-token"}
+        headers = {"Authorization": "Bearer test-secret-token", "X-User-Id": "user-mengsk", "X-Organization-Id": "org"}
         client = TestClient(server_mod.app)
 
         # HTTP /api/tasks and /api/tasks/stats without X-VF-Include-NSFW hide the nsfw task

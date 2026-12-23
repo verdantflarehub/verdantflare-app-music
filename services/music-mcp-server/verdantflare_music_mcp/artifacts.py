@@ -128,7 +128,10 @@ class ArtifactStore:
         chunks: Iterable[bytes],
         expected_sha256: str | None = None,
     ) -> ArtifactRecord:
+        from .access import permitted
         project = require_project_id(project_id)
+        if not permitted(project, write=True):
+            raise ArtifactNotFound("project unavailable")
         safe_filename = require_filename(filename)
 
         self.ensure_ready()
@@ -185,7 +188,10 @@ class ArtifactStore:
         expected_sha256: str,
     ) -> ArtifactRecord:
         target_id = require_artifact_id(artifact_id)
+        from .access import permitted
         project = require_project_id(project_id)
+        if not permitted(project, write=True):
+            raise ArtifactNotFound("project unavailable")
         safe_filename = require_filename(filename)
         if not payload:
             raise ArtifactError("artifact payload is empty")
@@ -252,6 +258,9 @@ class ArtifactStore:
             raise ArtifactError("artifact metadata does not match its directory")
         if project_id is not None and record.project_id != require_project_id(project_id):
             raise ArtifactNotFound("artifact does not exist in this project")
+        from .access import permitted
+        if not permitted(record.project_id):
+            raise ArtifactNotFound("artifact does not exist")
         return record
 
     def content_path(self, record: ArtifactRecord) -> Path:

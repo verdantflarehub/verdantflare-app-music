@@ -20,6 +20,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
+from .access import CURRENT, Access, permitted
 from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
 from .review_rules import MUSIC_REVIEW_RULES
 from .artifacts import ArtifactError, ArtifactNotFound, ArtifactRecord, ArtifactStore, require_project_id
@@ -313,6 +314,8 @@ def music_generate(
     request_id: str | None = None,
 ) -> types.CallToolResult:
     """Generate one approved Music3 candidate and preserve its natural ending within the duration cap."""
+    if not permitted(project_id, write=True):
+        raise TaskNotFound("project unavailable")
     op_url = os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip()
     if request_id is not None:
         if not op_url:
@@ -907,12 +910,16 @@ def _resolve_rating_target(version_id: str, project_id: str | None = None) -> tu
     active_t = _active_tasks()
     active_s = _active_store()
     matched_task = active_t.find_by_artifact_or_task(vid)
+    if matched_task is not None and not permitted(matched_task.get("project_id"), write=True):
+        raise TaskNotFound("target unavailable")
     if matched_task is not None:
         if project_id and matched_task.get("project_id") != project_id:
             raise TaskNotFound(f"NOT_FOUND: {vid}")
         return str(matched_task["project_id"]), str(matched_task["task_id"])
     try:
         art = active_s.get(vid, project_id)
+        if not permitted(art.project_id, write=True):
+            raise TaskNotFound("target unavailable")
         matched_after = active_t.find_by_artifact_or_task(vid)
         return art.project_id, (str(matched_after["task_id"]) if matched_after else None)
     except (ValueError, ArtifactNotFound) as exc:
@@ -988,6 +995,8 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
     if not task_id:
         if not project_id or not request_id:
             raise ValueError("missing song locator")
+        if not permitted(project_id):
+            raise TaskNotFound("song unavailable")
         data = song_requests.receipt(_active_store(), MUSIC_CALLER.get(), project_id, request_id)
         if data.get("task_id"):
             item = _active_tasks().get_task(data["task_id"], include_nsfw=False)
@@ -1255,20 +1264,32 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             if self.token is not None
             else (os.environ.get("MUSIC_MCP_BEARER_TOKEN", "").strip() or None)
         )
-        if path in ("/health", "/music/health") or path.startswith(self.PUBLIC_INTERNAL_PREFIXES) or effective_token is None:
+        if path in ("/health", "/music/health") or path.startswith(self.PUBLIC_INTERNAL_PREFIXES):
+            return await call_next(request)
+        if effective_token is None:
+            if os.getenv("MUSIC_PROJECT_URL") or os.getenv("MUSIC_PROJECT_TOKEN"):
+                return JSONResponse({"code":"UNAUTHORIZED"}, status_code=401)
             return await call_next(request)
         authorization = request.headers.get("authorization", "")
         expected = f"Bearer {effective_token}"
         if not hmac.compare_digest(authorization, expected):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if any(len(request.headers.getlist(key)) > 1 for key in ("x-user-id", "x-organization-id", "x-vf-personal-project")):
+            return JSONResponse({"code":"UNAUTHORIZED"}, status_code=401)
         tok = MUSIC_CALLER.set({
             "user_id": request.headers.get("x-user-id", "").strip(),
             "organization_id": request.headers.get("x-organization-id", "").strip(),
             "request_id": request.headers.get("x-request-id", "").strip(),
         })
+        access = CURRENT.set(Access(
+            request.headers.get("x-organization-id", "").strip(),
+            request.headers.get("x-user-id", "").strip(),
+            request.headers.get("x-vf-personal-project", "").strip(),
+        ))
         try:
             return await call_next(request)
         finally:
+            CURRENT.reset(access)
             MUSIC_CALLER.reset(tok)
 
 

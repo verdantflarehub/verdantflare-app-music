@@ -292,7 +292,10 @@ class ServerTest(unittest.TestCase):
             with mock.patch.object(server, "store", store), TestClient(test_app) as client:
                 path = f"/artifacts/{record.artifact_id}/content"
                 self.assertEqual(client.get(path).status_code, 401)
-                response = client.get(path, headers={"Authorization": "Bearer secret-token"})
+                auth = {"Authorization": "Bearer secret-token"}
+                self.assertEqual(client.get(path, headers=auth).status_code, 404)
+                with mock.patch.object(server.Access, "_verify", return_value=True):
+                    response = client.get(path, headers={**auth, "X-User-Id": "alice", "X-Organization-Id": "org"})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.content, b"audio")
                 self.assertEqual(response.headers["content-type"], "audio/wav")

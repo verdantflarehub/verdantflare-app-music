@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows local test environment
@@ -16,6 +17,7 @@ import threading
 import uuid
 import zipfile
 
+from .access import permitted
 from .artifacts import require_project_id
 from .results import structured_result
 from .review_rules import MUSIC_REVIEW_RULES
@@ -40,7 +42,9 @@ class ProductionJobs:
         self.lock = threading.RLock()
         self.epoch = uuid.uuid4().hex
 
-    def _path(self, project_id, request_id):
+    def _path(self, project_id, request_id, *, write=False):
+        if not permitted(project_id, write=write):
+            raise ValueError("production request not found in project")
         project = require_project_id(project_id)
         request = str(uuid.UUID(request_id))
         root = self.store.root / "production-jobs" / project
@@ -56,7 +60,7 @@ class ProductionJobs:
         tmp.replace(path)
 
     def status(self, project_id, request_id, cancel=False):
-        path = self._path(project_id, request_id)
+        path = self._path(project_id, request_id, write=cancel)
         with self.lock:
             if not path.exists():
                 raise ValueError("production request not found in project")
@@ -102,7 +106,7 @@ class ProductionJobs:
             return out
 
     def submit(self, project_id, request_id, operation, config, asset_ids):
-        path = self._path(project_id, request_id)
+        path = self._path(project_id, request_id, write=True)
         if (
             not isinstance(config, dict)
             or len(json.dumps(config, allow_nan=False)) > 512000
@@ -152,11 +156,11 @@ class ProductionJobs:
                 "artifacts": [],
             }
             self._save(path, job)
-            self.pool.submit(self._run, path)
+            self.pool.submit(copy_context().run, self._run, path)
         return self.status(project_id, request_id)
 
     def resume_extension(self, project_id, request_id):
-        path = self._path(project_id, request_id)
+        path = self._path(project_id, request_id, write=True)
         with self.lock:
             status = self.status(project_id, request_id)
             job = json.loads(path.read_text())
@@ -169,7 +173,7 @@ class ProductionJobs:
             job.update(state="queued", epoch=self.epoch)
             job.pop("error", None)
             self._save(path, job)
-            self.pool.submit(self._run, path)
+            self.pool.submit(copy_context().run, self._run, path)
             return self.status(project_id, request_id)
 
     def _run(self, path):

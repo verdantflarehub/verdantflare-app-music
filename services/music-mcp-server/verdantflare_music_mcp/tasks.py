@@ -11,6 +11,7 @@ import threading
 from typing import Any
 import wave
 
+from .access import CURRENT, visible
 from .artifacts import ArtifactRecord, ArtifactStore
 from .content_rating import ContentRatingStore
 from .tool_names import EXECUTOR
@@ -369,6 +370,11 @@ class TaskStore:
             if existing:
                 built["title"] = existing.get("title", built["title"])
                 built["title_revision"] = existing.get("title_revision", 1)
+            access = CURRENT.get()
+            if existing and "_author" in existing:
+                built["_author"] = existing["_author"]
+            elif access and access.user and access.organization:
+                built["_author"] = access.author
             tasks[task_id] = built
             self._save_raw(tasks)
             return built
@@ -380,7 +386,7 @@ class TaskStore:
         with self._lock:
             tasks = self.sync_from_artifacts()
             if vid in tasks:
-                return dict(tasks[vid])
+                return dict(tasks[vid]) if visible(tasks[vid]) else None
             items = sorted(
                 tasks.values(),
                 key=lambda t: (t.get("created_at", ""), t.get("task_id", "")),
@@ -389,7 +395,7 @@ class TaskStore:
             for t in items:
                 for a in t.get("artifacts", []):
                     if isinstance(a, dict) and a.get("artifact_id") == vid:
-                        return dict(t)
+                        return dict(t) if visible(t) else None
         return None
 
     def is_artifact_nsfw(self, artifact_id: str | None, *, task_id: str | None = None) -> bool:
@@ -476,6 +482,7 @@ class TaskStore:
         if raw_arts and not projected_arts and not include_nsfw:
             return None
         out = {**task, "artifacts": projected_arts}
+        out.pop("_author", None)
         if projected_arts and out.get("artifact_id") is None:
             out["artifact_id"] = projected_arts[0].get("artifact_id")
         if include_ui_fields:
@@ -502,6 +509,8 @@ class TaskStore:
                 if operation and t.get("operation") != operation and t.get("workflow") != operation:
                     continue
                 if status and t.get("status") != status:
+                    continue
+                if not visible(t, mine=not project_id):
                     continue
                 projected = self._project_task(
                     t,
@@ -578,7 +587,7 @@ class TaskStore:
         with self._lock:
             tasks = self.sync_from_artifacts()
             task = tasks.get(value)
-            if task is None:
+            if task is None or not visible(task):
                 raise TaskNotFound(value)
             projected = self._project_task(
                 task,
@@ -609,14 +618,14 @@ class TaskStore:
         with self._lock:
             tasks = self.sync_from_artifacts()
             task = tasks.get(value)
-            if task is None:
+            if task is None or not visible(task, write=True):
                 raise TaskNotFound(value)
             task["title"] = cleaned
             task["title_revision"] = int(task.get("title_revision", 1)) + 1
             task["updated_at"] = datetime.now(UTC).isoformat()
             tasks[value] = task
             self._save_raw(tasks)
-            return task
+            return {k: v for k, v in task.items() if k != "_author"}
 
     def delete_task(self, task_id: str) -> dict[str, Any]:
         value = task_id.strip()
@@ -626,7 +635,7 @@ class TaskStore:
             self.sync_from_artifacts()
             tasks, deleted_task_ids, deleted_artifact_ids = self._load_bundle()
             task = tasks.get(value)
-            if task is None:
+            if task is None or not visible(task, write=True):
                 raise TaskNotFound(value)
             del tasks[value]
             deleted_task_ids.add(value)
@@ -657,7 +666,7 @@ class TaskStore:
         with self._lock:
             tasks = self.sync_from_artifacts()
             task = tasks.get(value)
-            if task is None:
+            if task is None or not visible(task, write=True):
                 raise TaskNotFound(value)
             project_id = str(task.get("project_id") or "default")
             ratings = self._active_ratings()
