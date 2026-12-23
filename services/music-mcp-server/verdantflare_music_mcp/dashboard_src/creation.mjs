@@ -1,31 +1,3 @@
-function setupSharing(footer) {
-  const box = footer.ownerDocument.createElement('div')
-  box.className = 'vf-share'
-  box.innerHTML = '<label><input type="checkbox" autocomplete="off">向组织公开本次成品</label><div role="status"></div>'
-  const check = box.querySelector('input')
-  const note = box.querySelector('[role=status]')
-  check.checked = false
-  check.onchange = () => {
-    note.textContent = check.checked ? '当前组织成员可查看本次全部成品，不含提示词和参考素材。' : ''
-  }
-  footer.querySelector('button').before(box)
-  function reset() {
-    check.checked = false
-    note.textContent = ''
-  }
-  return {
-    reset,
-    take() {
-      const publish = check.checked
-      reset()
-      return publish ? { share: true } : {}
-    },
-    received(row) {
-      if (row?.privateOnly) note.textContent = '尚未公开，仅本人可见。在“我的作品 → 组织公开”重试，不会重新生成。'
-    }
-  }
-}
-
 function setupWriting(input, counter) {
   const hint = input.ownerDocument.createElement('small')
   hint.className = 'vf-writing-hint'
@@ -70,7 +42,6 @@ function createSongStudio() {
   const submit = form.querySelector("[type=submit]")
   const call = (action, args = {}) => sdk.capabilities.call("music.creation", {action, ...args})
   let visible = false, locked = true, busy = false, spec, timer, version = 0, playId = 0, url, selected
-  const sharing = setupSharing(form.querySelector('footer'))
   const checkWriting = setupWriting(lyrics, el("Count"))
   // Keep drag state inside the mounted application; no document listeners.
   function setupSplit(desk, form) {
@@ -326,8 +297,15 @@ function createSongStudio() {
         }
       }
       const state = receipt.value?.status
+      const denied = [config, receipt].map(result => result.reason?.code || result.reason?.message)
       locked = !["idle","completed","failed"].includes(state)
-      if (state === "running") {
+      if (denied.includes('SESSION_EXPIRED') || denied.includes('SESSION_REVOKED')) {
+        locked = true
+        message('应用会话已失效，请重新打开应用。')
+      } else if (denied.includes('CAPABILITY_DENIED')) {
+        locked = true
+        message('当前应用未获创作授权，请联系管理员检查应用配置。')
+      } else if (state === "running") {
         message("正在生成，可以离开，稍后会查回原任务。")
         timer = setTimeout(() => reload(),5000)
       } else if (locked) message("尚未核对原任务。请刷新，不要重复提交。")
@@ -346,7 +324,7 @@ function createSongStudio() {
         b.onclick = () => listen(item)
         return b
       }))
-      if (!list.length) el("Recent").textContent = "这里会保留你在个人创作空间生成的歌曲。"
+      if (!list.length) el("Recent").textContent = "生成的歌曲会在这里显示。"
       const first = list.find(item => item.taskId === (preferred || receipt.value?.taskId || selected)) || (!selected && list[0])
       if (first && (!url || first.taskId !== selected)) void listen(first)
     } finally { if (revision === version) check() }
@@ -361,9 +339,8 @@ function createSongStudio() {
     check()
     message("正在核对歌词与生成参数…")
     try {
-      const r = await call("submit",{...sharing.take(), lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
+      const r = await call("submit",{ lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
         candidate:Number(candidate.value), ...(seed.value ? {seed:Number(seed.value)} : {})})
-      sharing.received(r)
       busy = false
       if (visible) await reload(r.taskId)
       if (r.status === "busy") message("本地引擎正在处理另一首歌曲，本次未派发，请稍后再试。")

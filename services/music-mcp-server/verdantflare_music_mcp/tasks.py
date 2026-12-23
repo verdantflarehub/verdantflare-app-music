@@ -510,7 +510,7 @@ class TaskStore:
                     continue
                 if status and t.get("status") != status:
                     continue
-                if not visible(t, mine=not project_id):
+                if not visible(t):
                     continue
                 projected = self._project_task(
                     t,

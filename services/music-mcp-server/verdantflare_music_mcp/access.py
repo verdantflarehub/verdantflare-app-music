@@ -13,7 +13,6 @@ import uuid
 class Access:
     organization: str
     user: str
-    personal: str = ""
     decisions: dict = field(default_factory=dict)
 
     @property
@@ -66,13 +65,9 @@ def permitted(project, *, write=False):
     return standalone() if access is None else access.check(project, write)
 
 
-def visible(task, *, mine=False, write=False):
+def visible(task, *, write=False):
     access = CURRENT.get()
     if access is None:
         return standalone()
     project = task.get("project_id")
-    if mine and task.get("_author") != access.author and not (
-        access.personal and access.personal != "none" and project == access.personal
-    ):
-        return False
     return access.check(project, write)

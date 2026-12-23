@@ -1274,7 +1274,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         expected = f"Bearer {effective_token}"
         if not hmac.compare_digest(authorization, expected):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        if any(len(request.headers.getlist(key)) > 1 for key in ("x-user-id", "x-organization-id", "x-vf-personal-project")):
+        if any(len(request.headers.getlist(key)) > 1 for key in ("x-user-id", "x-organization-id")):
             return JSONResponse({"code":"UNAUTHORIZED"}, status_code=401)
         tok = MUSIC_CALLER.set({
             "user_id": request.headers.get("x-user-id", "").strip(),
@@ -1284,7 +1284,6 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         access = CURRENT.set(Access(
             request.headers.get("x-organization-id", "").strip(),
             request.headers.get("x-user-id", "").strip(),
-            request.headers.get("x-vf-personal-project", "").strip(),
         ))
         try:
             return await call_next(request)

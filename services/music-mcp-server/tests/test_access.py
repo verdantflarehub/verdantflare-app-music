@@ -14,12 +14,12 @@ def test_project_receipt_is_checked_per_actor_and_permission():
         ExecutionError("Project permission denied"),
     ]
     with patch.object(ProjectAudioImporter, "_project", return_value=(peer, False)):
-        actor = Access("org", "alice", "mine")
+        actor = Access("org", "alice")
         assert actor.check("mine", False) and actor.check("mine", False)
         assert not actor.check("mine", True)
-        assert not Access("org", "bob", "mine").check("mine", False)
-        assert not Access("other", "alice", "mine").check("mine", False)
-        assert not Access("org", "", "mine").check("mine", False)
+        assert not Access("org", "bob").check("mine", False)
+        assert not Access("other", "alice").check("mine", False)
+        assert not Access("org", "").check("mine", False)
     assert peer.request_json.call_count == 4
     assert peer.request_json.call_args_list[0].kwargs["json_body"] == {"project_id": "mine"}
     call = peer.request_json.call_args_list[1]
