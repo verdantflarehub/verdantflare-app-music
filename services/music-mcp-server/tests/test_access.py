@@ -21,6 +21,7 @@ def test_project_receipt_is_checked_per_actor_and_permission():
         assert not Access("other", "alice", "mine").check("mine", False)
         assert not Access("org", "", "mine").check("mine", False)
     assert peer.request_json.call_count == 4
+    assert peer.request_json.call_args_list[0].kwargs["json_body"] == {"project_id": "mine"}
     call = peer.request_json.call_args_list[1]
     assert call.args[0]["organization_id"] == "org"
     assert call.args[0]["user_id"] == "alice"

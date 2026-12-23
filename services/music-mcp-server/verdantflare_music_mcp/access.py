@@ -38,7 +38,8 @@ class Access:
             value = client.request_json(
                 {"user_id": self.user, "organization_id": self.organization, "request_id": str(uuid.UUID(int=rid))},
                 "POST", "/internal/v1/project/open",
-                json_body={"project_id": project, "require_write": write},
+                # Project's strict JSON rejects explicit zero-valued optional fields.
+                json_body={"project_id": project, **({"require_write": True} if write else {})},
             )
             return value.get("project_id") == project and (not write or value.get("can_write") is True)
         except ExecutionError as exc:
