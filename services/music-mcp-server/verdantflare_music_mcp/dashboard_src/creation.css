@@ -152,3 +152,11 @@
 #songStudio #songRecent {display:grid;max-height:30vh}
 #songStudio #songRecent button {padding:16px 14px;font-size:13px}
 #songMessage:empty {display:none}
+
+#songStudio.vf-stacked {grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;overflow-y:auto;align-content:start;scrollbar-width:thin}
+#songStudio.vf-stacked .vf-split {display:none}
+#songStudio.vf-stacked :is(.vf-form,.writing-stack,.cr-right,.song-output,.sc-output) {overflow:visible;min-height:auto}
+#songStudio.vf-stacked .vf-form textarea.write-main {flex:0 0 124px}
+#songStudio.vf-stacked :is(.cr-right,.song-output,.sc-output) {padding:16px 6px}
+#songStudio.vf-desk .vf-form footer button:disabled {opacity:.65}
+#songStudio.vf-desk * {box-sizing:border-box}

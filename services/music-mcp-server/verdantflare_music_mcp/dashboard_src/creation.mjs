@@ -71,7 +71,11 @@ function createSongStudio() {
       return value
     }
     const restore = () => size(preferred)
-    const observer = new ResizeObserver(restore)
+    const observer = new ResizeObserver(() => {
+      // Wujie shares the host viewport; the navigation rail is outside this grid.
+      desk.classList.toggle('vf-stacked', desk.offsetWidth < 841)
+      if (desk.clientWidth) restore()
+    })
     observer.observe(desk)
     grip.onfocus = restore
     grip.onpointerdown=e=>{
@@ -196,12 +200,13 @@ function createSongStudio() {
     link.removeAttribute("href")
     link.hidden = player.hidden = canvas.hidden = el("Detail").hidden = true
   }
+  const songName = item => (item.title || '').replace(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\s*·\s*/i,'') || '个人歌曲'
   async function listen(item) {
     stop()
     const seq = playId
     selected = item.taskId
     for (const row of el("Recent").children) row.setAttribute("aria-pressed", String(row.dataset.id === selected))
-    el("Title").textContent = item.title
+    el("Title").textContent = songName(item)
     el("Tip").textContent = "核对原件…"
     try {
       const original = await call("result", { taskId: selected })
@@ -311,7 +316,7 @@ function createSongStudio() {
       el("Recent").replaceChildren(...list.map(item => {
         const b = document.createElement("button")
         b.dataset.id = item.taskId
-        b.textContent = item.title + (item.duration ? " · " + Math.round(item.duration) + " 秒" : "")
+        b.textContent = songName(item) + (item.duration ? " · " + Math.round(item.duration) + " 秒" : "")
         b.setAttribute("aria-pressed",String(item.taskId === selected))
         b.onclick = () => listen(item)
         return b
