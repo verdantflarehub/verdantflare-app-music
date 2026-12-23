@@ -327,14 +327,34 @@ class ProjectAudioImporter:
         filename: str,
         expected_sha256: str,
         source: Any,
-        content_ref: Any,
+        content_ref: Any = None,
+        artifact_id: str | None = None,
     ) -> tuple[ArtifactRecord, dict[str, Any], dict[str, str]]:
         project = require_project_id(project_id)
         safe_filename, media_type = require_audio_filename(filename)
         if media_type != "audio/wav":
             raise ValueError("project audio import requires a .wav filename")
         digest = require_sha256(expected_sha256)
-        ref = validate_content_ref(content_ref)
+        if (content_ref is None) == (artifact_id is None):
+            raise ValueError("supply exactly one fixed audio reference")
+        legacy = validate_content_ref(content_ref) if content_ref is not None else None
+        if artifact_id is not None and (not isinstance(artifact_id, str) or not re.fullmatch(
+                r"vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", artifact_id)):
+            raise ValueError("invalid fixed artifact_id")
+
+        def authorized_ref(entry, message):
+            # Resolve only from the authorized revision or successful Speech output.
+            if entry is None:
+                raise ExecutionError(message)
+            try:
+                candidate = validate_content_ref(entry.get("content_ref"))
+            except ValueError as exc:
+                raise ExecutionError(message) from exc
+            if (legacy is not None and entry["content_ref"] != legacy
+                    or artifact_id is not None and "vfa1_" + candidate["version_id"] != artifact_id):
+                raise ExecutionError(message)
+            return candidate
+
         src = validate_source_spec(source)
         verified_caller = _normalize_caller(caller)
 
@@ -375,8 +395,7 @@ class ProjectAudioImporter:
                     if isinstance(entry, dict) and entry.get("file_id") == file_id:
                         matched_file = entry
                         break
-                if matched_file is None or matched_file.get("content_ref") != ref:
-                    raise ExecutionError("Project revision does not contain matching file_id and content_ref")
+                ref = authorized_ref(matched_file, "Project revision does not contain matching file_id and content_ref")
                 query = urlencode({
                     "store_id": ref["store_id"],
                     "artifact_id": ref["artifact_id"],
@@ -422,8 +441,7 @@ class ProjectAudioImporter:
                     if isinstance(item, dict) and item.get("name") == output_name:
                         matched_out = item
                         break
-                if matched_out is None or matched_out.get("content_ref") != ref:
-                    raise ExecutionError("Speech task output does not match output_name and content_ref")
+                ref = authorized_ref(matched_out, "Speech task output does not match output_name and content_ref")
                 if isinstance(matched_out.get("sha256"), str) and matched_out["sha256"].lower() != digest:
                     raise ExecutionError("Speech task output SHA-256 does not match expected_sha256")
                 query = urlencode({

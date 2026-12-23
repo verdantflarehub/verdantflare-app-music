@@ -242,10 +242,11 @@ def asset_import(
     source_url: str | None = None,
     source: dict[str, Any] | None = None,
     content_ref: dict[str, Any] | None = None,
+    artifact_id: str | None = None,
 ) -> types.CallToolResult:
     """Import an approved S3 audio object or pinned same-project/Speech WAV ContentRef into project-scoped Artifact storage."""
     has_url = source_url is not None and bool(str(source_url).strip())
-    has_peer = source is not None or content_ref is not None
+    has_peer = source is not None or content_ref is not None or artifact_id is not None
     if has_url and has_peer:
         raise ValueError("asset.import accepts either source_url or source with content_ref, not both")
     if has_url:
@@ -262,8 +263,8 @@ def asset_import(
             records,
             {"source_url": source_url, "filename": filename},
         )
-    if source is None or content_ref is None:
-        raise ValueError("asset.import requires either source_url or both source and content_ref")
+    if source is None or (content_ref is None) == (artifact_id is None):
+        raise ValueError("asset.import requires a source and one fixed reference")
     active_s = _active_store()
     record, source_receipt, verified_ref = project_audio_importer.import_audio(
         active_s,
@@ -272,7 +273,7 @@ def asset_import(
         filename=filename,
         expected_sha256=expected_sha256,
         source=source,
-        content_ref=content_ref,
+        content_ref=content_ref, artifact_id=artifact_id,
     )
     res = _emit_artifact_result(
         project_id,
@@ -286,12 +287,16 @@ def asset_import(
     if isinstance(raw_sc, dict):
         structured = dict(raw_sc)
         structured["source"] = source_receipt
-        structured["content_ref"] = verified_ref
+        if artifact_id is None:
+            structured["content_ref"] = verified_ref
+        else:
+            structured["artifact_id"] = artifact_id
         arts = structured.get("artifacts")
         if isinstance(arts, list) and arts and isinstance(arts[0], dict):
             first = dict(arts[0])
             first["source"] = source_receipt
-            first["content_ref"] = verified_ref
+            if artifact_id is None:
+                first["content_ref"] = verified_ref
             structured["artifacts"] = [first, *arts[1:]]
         content_blocks = list(res.content)
         if content_blocks and isinstance(content_blocks[0], types.TextContent):
@@ -301,6 +306,16 @@ def asset_import(
             )
         return types.CallToolResult(content=content_blocks, structuredContent=structured)
     return res
+
+
+@mcp.tool(name="music.audio.bind")
+def bind_audio(project_id: str, filename: str, expected_sha256: str,
+               source: dict[str, Any], artifact_id: str) -> types.CallToolResult:
+    """Bind a fixed Station WAV from project_file (revision_id, file_id) or speech_output (task_id, output_name).
+    Use artifacts[0].artifact_id as the native track for music.stems.separate or music.mix.render.
+    """
+    return asset_import(project_id=project_id, filename=filename, expected_sha256=expected_sha256,
+                        source=source, artifact_id=artifact_id)
 
 
 @mcp.tool(name="music.generate", description='Generate an original song from lyrics and instructions; this is not performance-preserving rearrangement.' + "\n\n" + MUSIC_REVIEW_RULES)

@@ -288,6 +288,41 @@ class ProjectAudioImportTests(unittest.TestCase):
                     content_ref=self.ref,
                 )
 
+    def test_station_id_reuses_verified_native_track(self) -> None:
+        args = dict(project_id=self.project_id, filename="dialogue.wav", expected_sha256=self.wav_sha,
+                    source={"kind": "speech_output", "task_id": self.speech_task_id, "output_name": "editing.wav"})
+        aid = "vfa1_" + self.ref["version_id"]
+        tok = server.MUSIC_CALLER.set(self._caller())
+        try:
+            with patch.object(server, "project_audio_importer", self.importer), patch.object(server, "store", self.store):
+                with self.assertRaises(ExecutionError):
+                    server.bind_audio(**args, artifact_id="vfa1_" + self.rev_id)
+                with self.assertRaises(ValueError):
+                    server.asset_import(**args, artifact_id=aid, content_ref=self.ref)
+                self.assertEqual(self.artifact_reads, 0)
+                old = server.asset_import(**args, content_ref=self.ref).structured_content
+                new = server.bind_audio(**args, artifact_id=aid).structured_content
+                args["source"] = {"kind": "project_file", "revision_id": self.rev_id, "file_id": self.file_id}
+                project = server.bind_audio(**args, artifact_id=aid).structured_content
+                for result in (new, project):
+                    self.assertEqual(result["artifact_id"], aid)
+                    self.assertEqual(result["artifacts"][0]["artifact_id"], old["artifacts"][0]["artifact_id"])
+                    self.assertNotIn("content_ref", result)
+                    self.assertNotIn("content_ref", result["artifacts"][0])
+                self.assertEqual(new["source"]["speech_review_at_import"]["listening_review"], "pending")
+                self.assertEqual(self._artifact_count(), 1)
+                track = new["artifacts"][0]["artifact_id"]
+                stems = [self.store.create(project_id=self.project_id, operation="stems.separate", filename=filename,
+                                           media_type="audio/wav", payload=self.wav_bytes)
+                         for filename in ("vocal.wav", "instrumental.wav")]
+                with patch.dict(os.environ, UVR5_OPERATOR_MCP_URL=""), patch.object(
+                        server.executor, "separate_stems", return_value=stems) as separate:
+                    output = server.stems_separate(self.project_id, audio_asset_id=track).structured_content
+                    separate.assert_called_once_with(project_id=self.project_id, audio_asset_id=track)
+                self.assertEqual(len({track, *(a["artifact_id"] for a in output["artifacts"])}), 3)
+        finally:
+            server.MUSIC_CALLER.reset(tok)
+
     def test_server_asset_import_mcp_structured_receipt(self) -> None:
         tok = server.MUSIC_CALLER.set(self._caller())
         try:
