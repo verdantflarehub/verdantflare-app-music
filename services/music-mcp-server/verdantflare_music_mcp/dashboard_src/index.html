@@ -32,23 +32,29 @@
     <section id="songStudio" hidden aria-label="音乐创作">
       <form id="songForm">
         <div class="writing-stack">
-          <div class="song-line"><h2>歌曲生成</h2><small>个人创作空间</small></div>
-          <div class="song-line"><label>服务商</label><span>MiniMax</span></div>
-          <div class="song-line"><label>模型</label><strong>MiniMax Music 3</strong><small>本地 · 整曲</small></div>
-          <div class="song-line"><label for="songLyrics">歌词</label><small id="songCount"></small></div>
+          <div class="vf-label"><i>01</i>服务商</div>
+          <div class="vf-card"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4m4-9v14m4-16v18m4-14v10m4-12v14m4-9v4"/></svg></i><b>MiniMax</b><small>用歌词和风格描述生成一首完整歌曲。</small><code>MINIMAX</code></div>
+          <div class="vf-label"><i>02</i>模型</div>
+          <button type="button" class="vf-choice" aria-label="选择模型和渠道" disabled><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4m4-9v14m4-16v18m4-14v10m4-12v14m4-9v4"/></svg></i><b>正在读取…</b><code>本地</code></button>
+          <div class="vf-menu" popover><input type="search" aria-label="搜索模型" placeholder="搜索模型或渠道"><div></div></div>
+          <label class="vf-label" for="songLyrics"><i>03</i>歌词 <em>*</em></label>
           <textarea id="songLyrics" required placeholder="写下歌词，用 [Verse] 和 [Chorus] 区分段落…"></textarea>
-          <div class="song-line"><label for="songStyle">风格与演唱</label><small id="styleCount"></small></div>
+          <div class="vf-count"><small id="songCount"></small><button type="button" aria-label="清空歌词">×</button></div>
+          <div class="song-line"><label class="vf-label" for="songStyle"><i>04</i>风格描述 <em>*</em></label><small id="styleCount"></small></div>
           <textarea rows="3" id="songStyle" required placeholder="描述曲风、节奏、乐器和声线…"></textarea>
-          <label class="song-line">时长上限 <output id="songDuration"></output></label>
+          <label class="vf-label" for="songSeconds"><i>05</i>时长上限 <output id="songDuration"></output></label>
+          <div id="songPresets"></div>
+          <details><summary>高级设置</summary>
           <input type="range" aria-label="时长上限（秒）" id="songSeconds" disabled>
           <div class="song-line song-settings">
             <label>候选序号<input id="songCandidate" type="number" required value="1"></label>
             <label>种子 · 可选<input id="songSeed" type="number" placeholder="模型默认"></label>
           </div>
           <small>一次只生成一首。歌曲可能自然结束，不会强行补足时长。</small>
+          </details>
           <p id="songMessage" role="status"></p>
         </div>
-        <footer class="song-line"><span id="songSummary">正在读取规格</span><button type="submit" disabled>生成歌曲</button></footer>
+        <footer class="song-line"><small>个人创作空间</small><span id="songSummary">正在读取规格</span><button type="submit" disabled>生成音乐</button></footer>
       </form>
       <div class="song-output">
         <div class="song-line"><h2>试听</h2><button type="button" id="songRefresh">刷新</button></div>

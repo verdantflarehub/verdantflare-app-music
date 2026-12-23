@@ -46,10 +46,139 @@ function createSongStudio() {
   const call = (action, args = {}) => sdk.capabilities.call("music.creation", {action, ...args})
   let visible = false, locked = true, busy = false, spec, timer, version = 0, playId = 0, url, selected
   fitWritingArea(lyrics)
+  // Keep drag state inside the mounted application; no document listeners.
+  function setupSplit(desk, form) {
+    desk.classList.add('vf-desk')
+    form.classList.add('vf-form')
+    const grip = desk.ownerDocument.createElement('div')
+    grip.className = 'vf-split'
+    grip.tabIndex = 0
+    grip.setAttribute('role','separator')
+    grip.setAttribute('aria-label','调整设置和预览宽度')
+    grip.setAttribute('aria-orientation','vertical')
+    grip.setAttribute('aria-valuemin','360')
+    grip.title = '左右拖动或用方向键调宽，双击等分，Home 恢复，Esc 撤销'
+    form.after(grip)
+    let drag
+    let preferred = 462
+    const width = () => form.offsetWidth
+    function size(n) {
+      const max = Math.max(360, desk.clientWidth - 481)
+      const value = Math.min(max, Math.max(360, Math.round(n)))
+      desk.style.setProperty('--vf-width', value + 'px')
+      grip.setAttribute('aria-valuemax', max)
+      grip.setAttribute('aria-valuenow', value)
+      return value
+    }
+    const restore = () => size(preferred)
+    const observer = new ResizeObserver(restore)
+    observer.observe(desk)
+    grip.onfocus = restore
+    grip.onpointerdown=e=>{
+      if(e.button!==0||drag)return;
+      e.preventDefault();
+      grip.focus({preventScroll:true});
+      grip.setPointerCapture(e.pointerId);
+      drag={id:e.pointerId,x:e.clientX,start:width()};
+    };
+    grip.onpointermove=e=>{
+      if(drag?.id!==e.pointerId)return;
+      if(Math.abs(e.clientX-drag.x)<4&&!drag.moved)return;
+      drag.moved=true;
+      desk.classList.add('vf-drag');
+      size(drag.start+e.clientX-drag.x);
+    };
+    function finish(commit){
+      if(!drag)return;
+      if(commit&&drag.moved)preferred=width();
+      const id=drag.id;
+      drag=null;
+      desk.classList.remove('vf-drag');
+      if(grip.hasPointerCapture(id))grip.releasePointerCapture(id);
+      restore();
+    }
+    grip.onpointerup=e=>{if(drag?.id===e.pointerId)finish(true)};
+    grip.onlostpointercapture=grip.onpointercancel=()=>finish(false);
+    grip.ondblclick=()=>{preferred=size((desk.clientWidth-1)/2)};
+    grip.onkeydown=e=>{
+      if(e.key==='Escape'&&drag){e.preventDefault();finish(false);return}
+      const keys={ArrowLeft:width()-16,ArrowRight:width()+16,Home:462,Enter:(desk.clientWidth-1)/2};
+      if(drag||!Object.hasOwn(keys,e.key))return;
+      e.preventDefault();
+      preferred=size(keys[e.key]);
+    };
+  }
+
+  // Native popover: light dismissal, Escape, and no clipping by the scrolling form.
+  function bindModels(trigger, popup, search, render) {
+    popup.setAttribute('popover', 'auto')
+    trigger.setAttribute('aria-expanded', 'false')
+    const close = () => { if (popup.matches(':popover-open')) popup.hidePopover() }
+    const start = () => {
+      const rect = trigger.getBoundingClientRect()
+      const viewport = trigger.ownerDocument.documentElement.clientHeight
+      const above = rect.top > viewport - rect.bottom && viewport - rect.bottom < 295
+      popup.style.left = rect.left + 'px'
+      popup.style.width = rect.width + 'px'
+      popup.style.top = above ? 'auto' : rect.bottom + 5 + 'px'
+      popup.style.bottom = above ? viewport - rect.top + 5 + 'px' : 'auto'
+      popup.style.maxHeight = Math.max(115, (above ? rect.top : viewport - rect.bottom) - 16) + 'px'
+    }
+    trigger.onclick = () => {
+      if (popup.matches(':popover-open')) return close()
+      search.value = ''
+      render()
+      popup.showPopover()
+      start()
+      search.focus({preventScroll:true})
+    }
+    popup.ontoggle = () => trigger.setAttribute('aria-expanded', String(popup.matches(':popover-open')))
+    search.oninput = render
+    search.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        popup.querySelector('button')?.focus()
+      }
+    }
+    trigger.closest('.writing-stack').addEventListener('scroll', close)
+    return close
+  }
+  const desk = el("Studio")
+  const controls = desk.querySelector('.writing-stack')
+  setupSplit(desk, controls.parentElement)
+  const trigger = controls.querySelector('.vf-choice')
+  const search = controls.querySelector('input[type=search]')
+  const optionsBox = controls.querySelector('.vf-menu')
+  const closeModels = bindModels(trigger, optionsBox, search, () => {
+    const target = optionsBox.querySelector('div')
+    target.replaceChildren()
+    const term = search.value.trim().toLowerCase()
+    for (const item of ["MiniMax Music 3"]) {
+      const name = item
+      if (!(name + ' 本地').toLowerCase().includes(term)) continue
+      const button = desk.ownerDocument.createElement('button')
+      button.type = 'button'
+      button.setAttribute('aria-pressed', String(true))
+      button.append(trigger.firstElementChild.cloneNode(true), name, trigger.lastElementChild.cloneNode(true))
+      button.onclick = () => {
+        closeModels()
+        trigger.focus({preventScroll:true})
+      }
+      target.append(button)
+    }
+    if (!target.children.length) target.textContent = '没有匹配的模型或渠道'
+  })
+  controls.querySelector('.vf-count button').onclick = () => {
+    const input = lyrics
+    input.value = ''
+    input.focus()
+    check()
+  }
   const message = text => { el("Message").textContent = text }
   function check() {
     el("Count").textContent = lyrics.value.length + (spec ? " / " + spec.lyrics : "")
     document.getElementById("styleCount").textContent = style.value.length + (spec ? " / " + spec.style : "")
+    for (const preset of el("Presets").children) preset.setAttribute('aria-pressed', String(seconds.value === preset.value))
     el("Duration").textContent = spec ? seconds.value + " 秒" : "—"
     el("Summary").textContent = spec ? "1 首 · 最长 " + seconds.value + " 秒" : "等待读取规格"
     submit.disabled = locked || busy || !spec?.accepting || !lyrics.value.trim() || !style.value.trim() ||
@@ -122,6 +251,9 @@ function createSongStudio() {
             ctx.fillRect(i*5,80-peak*76,3,Math.max(2,peak*152))
           })
         }
+        canvas.onclick = event => {
+          if (Number.isFinite(player.duration)) player.currentTime = player.duration * Math.min(1,Math.max(0,event.offsetX / canvas.clientWidth))
+        }
         canvas.hidden = false
         player.ontimeupdate = redraw
         redraw()
@@ -141,6 +273,10 @@ function createSongStudio() {
       const [config, receipt, recent] = await Promise.allSettled([call("catalog"),call("status"),call("history")])
       if (revision !== version) return
       spec = config.value
+      closeModels()
+      trigger.disabled = !spec
+      trigger.querySelector('b').textContent = spec ? "MiniMax Music 3" : "暂无模型"
+      el("Presets").replaceChildren()
       if (spec) {
         lyrics.maxLength = spec.lyrics
         style.maxLength = spec.style
@@ -148,6 +284,16 @@ function createSongStudio() {
         Object.assign(seconds, {...spec.seconds, step:1, disabled:false, value:start})
         Object.assign(candidate, spec.candidate)
         Object.assign(seed,spec.seed)
+        const {min, max} = spec.seconds
+        const durations = [60,120,180].filter(n => min <= n && n <= max)
+        for (const n of durations.length ? durations : new Set([min,max])) {
+          const preset = desk.ownerDocument.createElement('button')
+          preset.type = 'button'
+          preset.value = n
+          preset.textContent = n + ' 秒'
+          preset.onclick = () => { seconds.value = n; check() }
+          el("Presets").append(preset)
+        }
       }
       const state = receipt.value?.status
       locked = !["idle","completed","failed"].includes(state)
@@ -198,6 +344,6 @@ function createSongStudio() {
   el("Refresh").onclick = () => reload()
   return {
     show() { if (!visible) { visible = true; void reload() } },
-    hide() { if (visible) { visible = false; version++; clearTimeout(timer); stop() } }
+    hide() { if (visible) { closeModels(); visible = false; version++; clearTimeout(timer); stop() } }
   }
 }
