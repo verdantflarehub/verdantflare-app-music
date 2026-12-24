@@ -176,7 +176,40 @@ function createSongStudio() {
     check()
   }
   const message = text => { el("Message").textContent = text }
+  let manualSeconds = false
+  function syncLimit(submitting = false) {
+    if (!spec) return true
+    // Lyrics may mention time. Only an explicit ceiling in the style is actionable.
+    const limits = new Set()
+    const text = style.value.normalize('NFKC').replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu, ' ')
+    const bound = /(?:最长|时长上限|最多|不超过|至多|上限|at most|max(?:imum)?(?: duration)?)\s*(?:为|是|:)?\s*(\d+(?:\.\d+)?)\s*(分钟?|秒钟?|s(?:ec(?:onds?)?)?\b|min(?:utes?)?\b)/gi
+    for (const part of text.split(/[,。;!?\n]/u)) {
+      if (/不要限制|不限|或|任选|歌词|唱出|前奏|尾奏|间奏|副歌|主歌|鼓点|淡出|淡入/.test(part)) continue
+      for (const match of part.matchAll(bound)) {
+        const minutes = /^(分|m)/i.test(match[2])
+        const tail = part.slice(match.index + match[0].length).trimStart()
+        const extra = minutes && tail.match(/^(\d{1,2})\s*秒/)
+        if (/^(?:至|到|[-~—–])/.test(tail)) continue
+        limits.add(Number(match[1]) * (minutes ? 60 : 1) + (extra ? Number(extra[1]) : 0))
+      }
+    }
+    const limit = limits.size === 1 ? [...limits][0] : undefined
+    const {min, max} = spec.seconds
+    const supported = Number.isInteger(limit) && limit >= min && limit <= max
+    if (!manualSeconds) seconds.value = supported ? limit : Math.max(min, Math.min(max, 120))
+    if (!submitting || limit === undefined) return true
+    if (!supported) {
+      style.setCustomValidity('风格要求上限 ' + limit + ' 秒。当前模型支持 ' + min + ' 至 ' + max + ' 秒的整数。')
+      style.reportValidity()
+      style.setCustomValidity('')
+      return false
+    }
+    return Number(seconds.value) === limit ||
+      confirm('风格要求最长 ' + limit + ' 秒，已选 ' + seconds.value + ' 秒。确定按手动选择生成？取消可返回修改。')
+  }
+  seconds.oninput = () => { manualSeconds = true }
   function check() {
+    syncLimit()
     const tooLong = checkWriting(spec?.lyrics)
     document.getElementById("styleCount").textContent = style.value.length + (spec ? " / " + spec.style : "")
     for (const preset of el("Presets").children) preset.setAttribute('aria-pressed', String(seconds.value === preset.value))
@@ -292,7 +325,11 @@ function createSongStudio() {
           preset.type = 'button'
           preset.value = n
           preset.textContent = n + ' 秒'
-          preset.onclick = () => { seconds.value = n; check() }
+          preset.onclick = () => {
+            manualSeconds = true
+            seconds.value = n
+            check()
+          }
           el("Presets").append(preset)
         }
       }
@@ -333,7 +370,7 @@ function createSongStudio() {
   form.onsubmit = async event => {
     event.preventDefault()
     check()
-    if (submit.disabled || !visible) return
+    if (submit.disabled || !visible || !syncLimit(true)) return
     busy = true
     locked = true
     check()

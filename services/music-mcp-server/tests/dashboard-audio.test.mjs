@@ -28,6 +28,8 @@ test('model cards render open-operator button only for 5 local operators and omi
  const nodes=new Map();
  const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',value:'',hidden:false,style:{},dataset:{},addEventListener(){}});return nodes.get(id)};
  const ctx={
+  // Only dashboard.mjs is loaded here. The assembled bundle also includes the creation panel.
+  createSongStudio:()=>({show(){},hide(){}}),
   window:{$wujie:{props:{appSDK:{capabilities:{call:async(cap,payload)=>{calls.push({cap,payload})}},app:{request:async()=>({})}},dashboardHost:{ready(){},resize(){}}}},addEventListener(){},matchMedia:()=>({matches:false})},
   document:{
    documentElement:{dataset:{},scrollHeight:500},
@@ -45,6 +47,8 @@ test('model cards render open-operator button only for 5 local operators and omi
  };
  vm.createContext(ctx);
  vm.runInContext(src.slice(0,src.indexOf('// Initialize'))+'\nglobalThis.__renderModels=renderModelsSection;',ctx);
+ // Supply the catalog fixture in place of the startup request.
+ vm.runInContext('models = DEFAULT_MODELS.map(enrichModel)',ctx);
  ctx.__renderModels();
  const html=get('#modelChannelSections').innerHTML;
  const buttons=[...html.matchAll(/data-open-operator="([^"]+)"/g)].map(m=>m[1]);
