@@ -60,7 +60,8 @@ class DashboardAndTasksTest(unittest.TestCase):
             self.assertNotIn("detail-link", html_str)
             self.assertNotIn("Higgsfield", html_str)
             self.assertNotIn("Snapshot · 1 渠道 / 6 项", html_str)
-            self.assertIn('data-tab="studio"', html_str)
+            self.assertNotIn('data-tab="studio"', html_str)
+            self.assertEqual(html_str.count('id="newMusic"'), 1)
             self.assertIn("26 项工具", html_str)
 
             css_key = next(k for k in assets.files if k.endswith(".css"))

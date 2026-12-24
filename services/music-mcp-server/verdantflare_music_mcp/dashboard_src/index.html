@@ -24,7 +24,6 @@
       <div class="media-brand"><strong title="Music MCP · v0.13.0">Music MCP</strong><small>音乐生成与编辑</small></div>
       <nav id="appTabs" class="media-tabs" aria-label="Music MCP 一级导航">
         <a class="app-tab media-tab active" data-tab="tasks" href="#tasks" aria-current="page">作品 <span class="work-count" id="tabTaskCount" hidden></span></a>
-        <a class="app-tab media-tab" data-tab="studio" href="#studio">创建与编辑</a>
         <a class="app-tab media-tab" data-tab="models" href="#models">模型 <span id="tabModelCount"></span></a>
         <a class="app-tab media-tab" data-tab="mcp" href="#mcp">MCP <span id="tabMcpCount"></span></a>
       </nav>
@@ -105,6 +104,7 @@
           <button type="button" class="active" data-view-mode="gallery">画廊</button>
           <button type="button" data-view-mode="table">列表</button>
         </div>
+        <button type="button" class="media-new" id="newMusic">＋ 创建音乐</button>
       </div>
 
       <div class="statuses status-pills" id="statusPills"></div>

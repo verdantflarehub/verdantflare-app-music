@@ -54,7 +54,7 @@
 .writing-stack .vf-writing-hint.is-error {color:var(--danger,#e18c6e)}
 
 /* Personal creator: the same geometry for the four independently bundled dashboards. */
-:scope .media-head:has(.media-tab.active[href*="studio"]), .media-head:has([data-tab="studio"].active) {padding-bottom:0;margin-bottom:0}
+#appRoot:has(#songStudio:not([hidden])) .media-head {padding-bottom:0;margin-bottom:0}
 .media-head .media-brand strong {font-size:19px}
 .media-head .media-tabs.media-tabs {background:none;border:0;border-radius:0;gap:12px;padding:0}
 .media-head .media-tabs.media-tabs .media-tab {font-size:13px;height:42px;padding:0 8px;border-radius:0;border-bottom:3px solid transparent}
@@ -147,3 +147,17 @@
 #songStudio.vf-stacked :is(.cr-right,.song-output,.sc-output) {padding:16px 6px}
 #songStudio.vf-desk .vf-form footer button:disabled {opacity:.65}
 #songStudio.vf-desk * {box-sizing:border-box}
+
+dialog.media-draft {
+  position:fixed;inset:0;margin:auto;padding:22px;width:min(385px,calc(100vw - 32px));box-sizing:border-box;
+  border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:14px;
+  background:var(--panel,var(--studio-panel,Canvas));color:var(--ink,inherit);text-align:left;
+}
+.media-draft::backdrop {background:#07131199;backdrop-filter:blur(5px)}
+.media-draft strong {font-size:17px}
+.media-draft p {margin:16px 0 22px;font-size:14px}
+.media-draft footer {display:flex;justify-content:flex-end;gap:10px}
+.media-draft button {border-radius:7px;border:0;padding:8px 12px;color:inherit;background:color-mix(in srgb,currentColor 9%,transparent);cursor:pointer}
+.media-draft button[autofocus] {background:#34d6a2;color:#06241a}
+.media-draft button[value=cancel] {position:absolute;top:12px;right:10px;background:transparent;font-size:18px}
+@media(max-width:640px){#sectionTasks .toolbar .media-new {margin-left:auto}}

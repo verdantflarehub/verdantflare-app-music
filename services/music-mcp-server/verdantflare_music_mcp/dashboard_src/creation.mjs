@@ -388,6 +388,29 @@ function createSongStudio() {
   }
   el("Refresh").onclick = () => reload()
   return {
+    start(trigger, open) {
+      if (!(lyrics.value || style.value || manualSeconds || seed.value)) return open()
+      const dialog = trigger.ownerDocument.createElement('dialog')
+      dialog.className = 'media-draft'
+      dialog.setAttribute('aria-label', '创建音乐')
+      dialog.innerHTML = `<form method="dialog">
+        <strong>创建音乐</strong><button value="cancel" aria-label="关闭">×</button>
+        <p>新建会替换当前草稿，已有作品会保留。</p>
+        <footer><button value="new">确认新建</button><button value="resume" autofocus>继续草稿</button></footer>
+      </form>`
+      dialog.onclose = () => {
+        dialog.remove()
+        if (dialog.returnValue === 'new') {
+          form.reset()
+          manualSeconds = false
+          seconds.disabled = true
+          checkWriting()
+        } else if (dialog.returnValue !== 'resume') return
+        open()
+      }
+      trigger.after(dialog)
+      dialog.showModal()
+    },
     show() { if (!visible) { visible = true; void reload() } },
     hide() { if (visible) { closeModels(); visible = false; version++; clearTimeout(timer); stop() } }
   }

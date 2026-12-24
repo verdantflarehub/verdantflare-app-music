@@ -1355,6 +1355,8 @@ async function renderTaskDetail(taskId) {
 }
 
 const song = createSongStudio();
+const newMusic = $("#newMusic");
+newMusic.onclick = () => song.start(newMusic, () => syncRoute("studio"));
 let currentRoute = location.hash.slice(1) || "tasks";
 
 function syncRoute(nextRoute, notifyHost = true) {
