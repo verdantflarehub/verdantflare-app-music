@@ -8,18 +8,18 @@ function setup(api){
  const nodes=new Map([['#audioElement',audio]]);
  const get=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',style:{},dataset:{},disabled:false});return nodes.get(id)};
  const stem={artifact_id:'a',name:'audio.wav',media_type:'audio/wav'};
- const ctx={$:get,apiRequest:api,previewCache:new Map(),isPageActive:true,currentDetailTask:{stems:[stem]},activeStemIdx:0,window:{},document:{querySelectorAll:()=>[]}};
+ const ctx={$:get,readTrackBlob:api,URL:{createObjectURL:()=>"blob:track",revokeObjectURL(){}},isPageActive:true,currentDetailTask:{stems:[stem]},activeStemIdx:0,window:{},document:{querySelectorAll:()=>[]}};
  vm.createContext(ctx);vm.runInContext(src.slice(src.indexOf('let audioRevision ='),src.indexOf('async function hydrateRefAudioPreviews')),ctx);ctx.selectAudioStem(stem);
  return {ctx,audio,get,stem};
 }
 test('play loads once, then plays; changing stem rejects a late response',async()=>{
  let calls=0,finish;const {ctx,audio,stem}=setup(()=>{calls++;return new Promise(r=>finish=r)});
- const first=ctx.toggleAudioPlayback();await ctx.toggleAudioPlayback();assert.equal(calls,1);finish({data_url:'data:audio/wav;base64,AA=='});await first;assert.equal(audio.paused,false);
+ const first=ctx.toggleAudioPlayback();await ctx.toggleAudioPlayback();assert.equal(calls,1);finish(new Blob(['a']));await first;assert.equal(audio.paused,false);
  ctx.selectAudioStem({...stem,artifact_id:'b'});ctx.currentDetailTask.stems[0]={...stem,artifact_id:'b'};
- const pending=ctx.toggleAudioPlayback();ctx.selectAudioStem({...stem,artifact_id:'c'});finish({data_url:'data:audio/wav;base64,AQ=='});await pending;assert.equal(audio.src,'');assert.equal(audio.paused,true);
+ const pending=ctx.toggleAudioPlayback();ctx.selectAudioStem({...stem,artifact_id:'c'});finish(new Blob(['b']));await pending;assert.equal(audio.src,'');assert.equal(audio.paused,true);
 });
 test('failed preview stays failed and retry can recover',async()=>{
- let fail=true;const {ctx,audio,get}=setup(async()=>{if(fail)throw Error('offline');return {data_url:'data:audio/wav;base64,AA=='}});
+ let fail=true;const {ctx,audio,get}=setup(async()=>{if(fail)throw Error('offline');return new Blob(['a'])});
  await ctx.toggleAudioPlayback();assert.match(get('#playerStatusText').textContent,/加载失败.*offline/);assert.equal(audio.src,'');fail=false;await ctx.toggleAudioPlayback();assert.equal(audio.paused,false);
 });
 test('model cards render open-operator button only for 5 local operators and omit stable-whisper & Pedalboard',async()=>{
@@ -67,3 +67,35 @@ test('model cards render open-operator button only for 5 local operators and omi
   assert.equal(JSON.stringify(calls[calls.length-1].payload),JSON.stringify({appId,path:'/'}));
  }
 });
+
+test('fixed Music reads require the task, project, same-origin handle and exact bytes',async()=>{
+ const fixed='vfa1_00000000-0000-7000-8000-000000000001'
+ const task={id:'task_0123456789ab',project:'00000000-0000-7000-8000-000000000002'}
+ const stem={artifact_id:fixed,media_type:'audio/wav',size:3,
+   sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+ const handle='00000000-0000-4000-8000-000000000003'
+ const path='/studio/dashboards/'+handle+'/content/'+handle
+ const receipt={status:'hit',artifact_id:fixed,mime:stem.media_type,size:3,sha256:stem.sha256,content_path:path}
+ let transfers=0, bytes='abc'
+ const ctx={crypto:globalThis.crypto, sdk:{capabilities:{call:async(name,args)=>{
+   assert.equal(name,'artifact.read')
+   assert.deepEqual({...args},{mode:'download',project_id:task.project,music_task_id:task.id,artifact_id:fixed})
+   return receipt
+ }}},fetch:async(url,opts)=>{
+   assert.equal(url,path)
+   assert.equal(opts.redirect,'error')
+   assert.equal(opts.mode,'same-origin')
+   transfers++
+   return new Response(bytes,{headers:{'Content-Type':'audio/wav'}})
+ }}
+ vm.createContext(ctx)
+ vm.runInContext(src.slice(src.indexOf('async function readTrackBlob'),src.indexOf('let audioRevision =')),ctx)
+ assert.equal((await ctx.readTrackBlob(task,stem)).size,3)
+ await assert.rejects(ctx.readTrackBlob(task,{...stem,artifact_id:'art_'+'0'.repeat(32)}))
+ receipt.content_path='https://example.invalid/sound'
+ await assert.rejects(ctx.readTrackBlob(task,stem))
+ assert.equal(transfers,1)
+ receipt.content_path=path
+ bytes='bad'
+ await assert.rejects(ctx.readTrackBlob(task,stem),/校验/)
+})

@@ -2,21 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import copy_context
-import audioop
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-import io
 import json
 import os
-from pathlib import Path
-import shutil
-import subprocess
-import tempfile
 import threading
 import time
 from typing import Any
-import wave
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -29,6 +22,8 @@ from .content_rating import ContentRatingError, include_nsfw_from_headers
 from .dashboard_assets import DashboardAssets, load_or_build_assets
 from .executor import ExecutionError, MusicExecutor
 from .registry import EtcdRegistry
+from .access import CURRENT
+from .track_delivery import TrackDelivery
 from .tasks import InvalidTaskTitle, TaskNotFound, TaskStore
 
 MAX_PREVIEW_RAW_BYTES = 2_200_000  # ~2.93 MiB base64, safely under Studio 4 MiB JSON limit
@@ -48,81 +43,21 @@ def _error_response(code: str, status_code: int = 400) -> JSONResponse:
     return _json_response({"code": code, "error": code.lower()}, status_code=status_code)
 
 
-def _downsample_wav_for_preview(wav_bytes: bytes, max_bytes: int = MAX_PREVIEW_RAW_BYTES) -> bytes:
-    if len(wav_bytes) <= max_bytes:
-        return wav_bytes
-    try:
-        with wave.open(io.BytesIO(wav_bytes), "rb") as src:
-            nchannels = src.getnchannels()
-            sampwidth = src.getsampwidth()
-            framerate = src.getframerate()
-            frames = src.readframes(src.getnframes())
-        if nchannels > 1:
-            frames = audioop.tomono(frames, sampwidth, 0.5, 0.5)
-            nchannels = 1
-        if sampwidth != 2:
-            frames = audioop.lin2lin(frames, sampwidth, 2)
-            sampwidth = 2
-        target_rate = min(framerate, 16000)
-        if framerate != target_rate:
-            frames, _ = audioop.ratecv(frames, sampwidth, 1, framerate, target_rate, None)
-        max_pcm = max_bytes - 128
-        if len(frames) > max_pcm:
-            frames = frames[: (max_pcm // 2) * 2]
-        out = io.BytesIO()
-        with wave.open(out, "wb") as dst:
-            dst.setnchannels(1)
-            dst.setsampwidth(2)
-            dst.setframerate(target_rate)
-            dst.writeframes(frames)
-        return out.getvalue()
-    except Exception:
-        return wav_bytes[:max_bytes]
-
-
-def build_audio_preview_data_url(content_path: Path, media_type: str, artifact_id: str) -> tuple[str, str]:
-    raw_size = content_path.stat().st_size
-    if raw_size <= MAX_PREVIEW_RAW_BYTES:
-        b64 = base64.b64encode(content_path.read_bytes()).decode("ascii")
-        return media_type, f"data:{media_type};base64,{b64}"
-
-    cache_dir = Path(tempfile.gettempdir()) / "music-mcp-previews"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_mp3 = cache_dir / f"{artifact_id}.mp3"
-    if cached_mp3.is_file() and 0 < cached_mp3.stat().st_size <= MAX_PREVIEW_RAW_BYTES:
-        b64 = base64.b64encode(cached_mp3.read_bytes()).decode("ascii")
-        return "audio/mpeg", f"data:audio/mpeg;base64,{b64}"
-
-    if shutil.which("ffmpeg"):
-        proc = subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(content_path),
-                "-vn",
-                "-ac",
-                "2",
-                "-ar",
-                "32000",
-                "-b:a",
-                "96k",
-                "-f",
-                "mp3",
-                str(cached_mp3),
-            ],
-            capture_output=True,
-            timeout=30,
+def public_task(tasks_store, task):
+    """Only the session's fixed receipts may appear as playable audio."""
+    access = CURRENT.get()
+    visible = {a["artifact_id"] for a in task.get("artifacts", [])}
+    status, tracks = "unavailable", []
+    if access and access.organization and access.user:
+        status, tracks = TrackDelivery(tasks_store.store).snapshot(
+            {"organization_id": access.organization, "user_id": access.user},
+            task["project_id"], task["task_id"], visible,
         )
-        if proc.returncode == 0 and cached_mp3.is_file() and cached_mp3.stat().st_size <= MAX_PREVIEW_RAW_BYTES:
-            b64 = base64.b64encode(cached_mp3.read_bytes()).decode("ascii")
-            return "audio/mpeg", f"data:audio/mpeg;base64,{b64}"
-
-    wav_preview = _downsample_wav_for_preview(content_path.read_bytes(), MAX_PREVIEW_RAW_BYTES)
-    b64 = base64.b64encode(wav_preview).decode("ascii")
-    return "audio/wav", f"data:audio/wav;base64,{b64}"
+    reports = [{k:v for k,v in a.items() if k not in {"download_path", "download_url"}}
+               for a in task.get("artifacts", []) if not a["media_type"].startswith("audio/")]
+    files = tracks + reports
+    return {**task, "artifacts": files, "delivery_status": status,
+            "artifact_id": files[0]["artifact_id"] if files else None}
 
 
 class MusicDashboard:
@@ -672,7 +607,7 @@ class MusicDashboard:
                     "pvc": "music-projects (local-nvme Retain)",
                 },
             },
-            "tasks": task_items,
+            "tasks": [public_task(tasks_store, t) for t in task_items],
         }
 
     def build_dashboard_summary(self, *, include_nsfw: bool = False) -> dict[str, Any]:
@@ -763,7 +698,7 @@ class MusicDashboard:
         )
         return _json_response(
             {
-                "tasks": items,
+                "tasks": [public_task(tasks_store, t) for t in items],
                 "total": total,
                 "limit": limit,
                 "offset": offset,
@@ -793,7 +728,7 @@ class MusicDashboard:
             )
         except TaskNotFound:
             return _error_response("TASK_NOT_FOUND", 404)
-        return _json_response({"task": task})
+        return _json_response({"task": public_task(tasks_store, task)})
 
     async def handle_api_task_title(self, request: Request) -> JSONResponse:
         task_id = request.path_params.get("task_id", "")
@@ -810,7 +745,7 @@ class MusicDashboard:
             return _error_response("TASK_NOT_FOUND", 404)
         except (InvalidTaskTitle, ValueError, UnicodeDecodeError):
             return _error_response("INVALID_TITLE", 400)
-        return _json_response({"task": updated})
+        return _json_response({"task": public_task(tasks_store, updated)})
 
     async def handle_api_task_delete(self, request: Request) -> JSONResponse:
         task_id = request.path_params.get("task_id", "")
@@ -871,27 +806,13 @@ class MusicDashboard:
             return _error_response("ARTIFACT_NOT_FOUND", 404)
         try:
             record = artifacts_store.get(artifact_id)
+            if record.media_type.startswith("audio/"):
+                return _error_response("ARTIFACT_NOT_FOUND", 404)
             path = artifacts_store.content_path(record)
         except (ValueError, ArtifactNotFound):
             return _error_response("ARTIFACT_NOT_FOUND", 404)
         except ArtifactError:
             return _error_response("ARTIFACT_UNAVAILABLE", 503)
-
-        if record.media_type.startswith("audio/"):
-            preview_mime, data_url = await run_in_threadpool(
-                build_audio_preview_data_url, path, record.media_type, record.artifact_id
-            )
-            return _json_response(
-                {
-                    "artifact_id": record.artifact_id,
-                    "filename": record.filename,
-                    "media_type": record.media_type,
-                    "preview_media_type": preview_mime,
-                    "size": record.size,
-                    "sha256": record.sha256,
-                    "data_url": data_url,
-                }
-            )
 
         # Text / JSON / LRC preview
         raw = path.read_bytes()[:MAX_PREVIEW_RAW_BYTES]
@@ -920,6 +841,8 @@ class MusicDashboard:
             if chunk_index < 0:
                 raise ValueError
             record = artifacts_store.get(artifact_id)
+            if record.media_type.startswith("audio/"):
+                return _error_response("ARTIFACT_NOT_FOUND", 404)
             path = artifacts_store.content_path(record)
         except (ValueError, ArtifactNotFound):
             return _error_response("ARTIFACT_NOT_FOUND", 404)

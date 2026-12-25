@@ -125,10 +125,15 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(len(status["artifacts"]), 2)
         result = server.music_result(pending["task_id"]).structured_content
         self.assertEqual(status["artifacts"], result["artifacts"])
-        server.music_rate_content(version_id=self.files[-1].artifact_id, rating="nsfw",
+        self.addCleanup(server.MUSIC_CALLER.reset, server.MUSIC_CALLER.set(self.caller))
+        fixed = result["artifacts"][-1]["artifact_id"]
+        self.assertEqual(server._native_track(self.project, fixed), self.files[-1].artifact_id)
+        server.music_rate_content(version_id=fixed, project_id=self.project, rating="nsfw",
                                   reason="S1: test", rubric_version="rubric v1.0")
         filtered = server.music_result(pending["task_id"]).structured_content
         self.assertEqual(filtered["artifacts"], result["artifacts"][:1])
+        with self.assertRaises(ArtifactError):
+            server._native_track(self.project, fixed)
         self.assertEqual(self.puts, {0: 1, 1: 1})
 
     def test_only_missing_track_needs_local_bytes(self):
@@ -144,3 +149,47 @@ class DeliveryTest(unittest.TestCase):
             read.assert_called_once_with(self.files[-1].artifact_id, self.project)
         self.assertEqual(len(result), 2)
         self.assertEqual(self.puts, {0: 1, 1: 1})
+
+    def test_fixed_audio_arguments_and_operator_boundary(self):
+        import asyncio
+        import os
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        from verdantflare_music_mcp import server
+        from verdantflare_music_mcp.track_bindings import FIXED_INPUTS, operator_arguments, resolve_arguments
+        access = Access(self.caller["organization_id"], self.caller["user_id"],
+                        {(self.project, True): True, (self.project, False): True})
+        self.addCleanup(CURRENT.reset, CURRENT.set(access))
+        self.addCleanup(server.MUSIC_CALLER.reset, server.MUSIC_CALLER.set(self.caller))
+        tasks = server.TaskStore(self.store)
+        self.enterContext(patch.multiple(server, store=self.store, tasks=tasks, ratings=tasks.ratings))
+        self.enterContext(patch.object(server.project_audio_importer, "delivery_client",
+                                       side_effect=lambda: nullcontext(self.client)))
+        self.interrupt = None
+        receipt = server._emit_artifact_result(self.project, "stems.separate", self.files[4:]).structured_content
+        first, second = [item["artifact_id"] for item in receipt["artifacts"]]
+        bindings = {}
+        args = {"project_id": self.project, "audio_asset_ids": [first, second],
+                "voice_prefix_asset_id": first, "carrier_asset_id": second}
+        internal = resolve_arguments(args, server._native_track, bindings)
+        self.assertEqual(internal["audio_asset_ids"], [r.artifact_id for r in self.files[4:]])
+        token = FIXED_INPUTS.set(bindings)
+        try:
+            self.assertEqual(operator_arguments(internal), args)
+        finally:
+            FIXED_INPUTS.reset(token)
+        self.enterContext(patch.dict(os.environ, UVR5_OPERATOR_MCP_URL=""))
+        with patch.object(server.executor, "separate_stems", return_value=self.files[4:]) as separate:
+            def run(project, track):
+                return asyncio.run(server.mcp.call_tool("music.stems.separate", dict(
+                    project_id=project, audio_asset_id=track)))
+            with self.assertRaises(ValueError):
+                run(self.project, self.files[4].artifact_id)
+            with self.assertRaises(ArtifactError):
+                access.decisions[("other", True)] = True
+                run("other", first)
+            separate.assert_not_called()
+            result = run(self.project, first)
+            separate.assert_called_once_with(project_id=self.project, audio_asset_id=self.files[4].artifact_id)
+            self.assertEqual(result.structured_content, receipt)
+            self.assertIsNone(FIXED_INPUTS.get())

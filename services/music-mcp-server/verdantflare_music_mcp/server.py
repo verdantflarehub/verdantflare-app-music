@@ -21,6 +21,7 @@ from starlette.routing import Mount, Route
 
 from . import __version__
 from .access import CURRENT, Access, permitted, standalone
+from .track_bindings import TrackBindings, operator_arguments
 from .track_delivery import TrackDelivery, approved_track
 from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
 from .review_rules import MUSIC_REVIEW_RULES
@@ -123,7 +124,7 @@ def _forward_music_operator(
         "method": "tools/call",
         "params": {
             "name": canonical_tool,
-            "arguments": {**arguments, "request_id": eff_req_id},
+            "arguments": {**operator_arguments(arguments), "request_id": eff_req_id},
         },
     }).encode("utf-8")
 
@@ -157,7 +158,7 @@ def _forward_music_operator(
         err_obj = body.get("error")
         err_msg = (err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "")) or f"operator error ({status_code})"
         payload = {
-            "error": err_msg,
+            "error": "APP_STOPPED" if "APP_STOPPED" in err_msg else "OPERATOR_ERROR",
             "error_code": "APP_STOPPED" if "APP_STOPPED" in err_msg else "OPERATOR_ERROR",
             "deprecated_alias": True,
             "canonical_tool": canonical_tool,
@@ -169,7 +170,12 @@ def _forward_music_operator(
             isError=True,
         )
 
-    res = dict(body.get("result") or {})
+    response = body.get("result") or {}
+    fields = ("task_id", "request_id", "status", "execution_mode", "execution_route",
+              "gpu_count", "created_at", "prefer_chengdu_bridge")
+    res = {k: response[k] for k in fields if k in response and isinstance(response[k], (str, bool, int))}
+    if canonical_tool == "music3.generate" and arguments.get("return_wav_base64"):
+        res["audio_wav_base64"] = response.get("audio_wav_base64")
     res["deprecated_alias"] = True
     res["canonical_tool"] = canonical_tool
     res["operator_app_id"] = operator_app_id
@@ -224,6 +230,9 @@ def _emit_artifact_result(
         return structured_result({k: issued[k] for k in (
             "project_id", "operation", "task_id", "status", "artifact_id", "artifacts"
         )})
+    if caller:
+        # Non-deliverable training samples and intermediate vocals stay private.
+        records = [r for r in records if not r.media_type.startswith("audio/")]
     return artifact_result(active_s, project_id, operation, records)
 
 
@@ -266,88 +275,38 @@ def transport_security_from_environment() -> TransportSecuritySettings:
     )
 
 
-@mcp.tool(name="asset.import")
-def asset_import(
-    project_id: str,
-    filename: str,
-    expected_sha256: str,
-    source_url: str | None = None,
-    source: dict[str, Any] | None = None,
-    content_ref: dict[str, Any] | None = None,
-    artifact_id: str | None = None,
-) -> types.CallToolResult:
-    """Import an approved S3 audio object or pinned same-project/Speech WAV ContentRef into project-scoped Artifact storage."""
-    has_url = source_url is not None and bool(str(source_url).strip())
-    has_peer = source is not None or content_ref is not None or artifact_id is not None
-    if has_url and has_peer:
-        raise ValueError("asset.import accepts either source_url or source with content_ref, not both")
-    if has_url:
-        assert source_url is not None
-        records = executor.import_asset(
-            project_id=project_id,
-            source_url=source_url,
-            filename=filename,
-            expected_sha256=expected_sha256,
-        )
-        return _emit_artifact_result(
-            project_id,
-            "asset.import",
-            records,
-            {"source_url": source_url, "filename": filename},
-        )
-    if source is None or (content_ref is None) == (artifact_id is None):
-        raise ValueError("asset.import requires a source and one fixed reference")
-    active_s = _active_store()
-    record, source_receipt, verified_ref = project_audio_importer.import_audio(
-        active_s,
-        caller=MUSIC_CALLER.get(),
-        project_id=project_id,
-        filename=filename,
-        expected_sha256=expected_sha256,
-        source=source,
-        content_ref=content_ref, artifact_id=artifact_id,
+def _native_track(project_id, fixed):
+    caller = MUSIC_CALLER.get()
+    if not caller:
+        raise ArtifactNotFound("verified caller required")
+    return TrackBindings(_active_store()).resolve(
+        caller, project_id, fixed, _active_tasks(), project_audio_importer,
     )
-    res = _emit_artifact_result(
-        project_id,
-        "asset.import",
-        [record],
-        {"filename": filename, "source": source_receipt, "content_ref": verified_ref},
-    )
-    raw_sc = getattr(res, "structured_content", None)
-    if raw_sc is None:
-        raw_sc = getattr(res, "structuredContent", None)
-    if isinstance(raw_sc, dict):
-        structured = dict(raw_sc)
-        structured["source"] = source_receipt
-        if artifact_id is None:
-            structured["content_ref"] = verified_ref
-        else:
-            structured["artifact_id"] = artifact_id
-        arts = structured.get("artifacts")
-        if isinstance(arts, list) and arts and isinstance(arts[0], dict):
-            first = dict(arts[0])
-            first["source"] = source_receipt
-            if artifact_id is None:
-                first["content_ref"] = verified_ref
-            structured["artifacts"] = [first, *arts[1:]]
-        content_blocks = list(res.content)
-        if content_blocks and isinstance(content_blocks[0], types.TextContent):
-            content_blocks[0] = types.TextContent(
-                type="text",
-                text=json.dumps(structured, ensure_ascii=False),
-            )
-        return types.CallToolResult(content=content_blocks, structuredContent=structured)
-    return res
+
+
+mcp.resolve_audio = _native_track
 
 
 @mcp.tool(name="music.audio.bind")
 def bind_audio(project_id: str, filename: str, expected_sha256: str,
                source: dict[str, Any], artifact_id: str) -> types.CallToolResult:
-    """Bind a fixed Station WAV from project_file (revision_id, file_id) or speech_output (task_id, output_name).
-    Use artifacts[0].artifact_id as the native track for music.stems.separate or music.mix.render.
+    """Bind a fixed Station WAV from project_file (revision_id, optional file_id)
+    or speech_output (task_id, output_name). Pass the same vfa1_ ID to audio tools.
     """
-    return asset_import(project_id=project_id, filename=filename, expected_sha256=expected_sha256,
-                        source=source, artifact_id=artifact_id)
+    caller = MUSIC_CALLER.get()
+    active = _active_store()
+    record, receipt, _ = project_audio_importer.import_audio(
+        active, caller=caller, project_id=project_id, filename=filename,
+        expected_sha256=expected_sha256, source=source, artifact_id=artifact_id,
+    )
+    if _active_tasks().is_artifact_nsfw(record.artifact_id) or _active_tasks().is_artifact_nsfw(artifact_id):
+        raise ArtifactNotFound("track unavailable")
+    TrackBindings(active).remember(caller, project_id, [(artifact_id, record, source)])
+    item = {"artifact_id": artifact_id, "filename": record.filename, "media_type": record.media_type,
+            "sha256": record.sha256, "size": record.size}
+    return structured_result({"status": "completed", "operation": "music.audio.bind",
+                              "project_id": project_id, "source": receipt,
+                              "artifact_id": artifact_id, "artifacts": [item]})
 
 
 @mcp.tool(name="music.generate", description='Generate an original song from lyrics and instructions; this is not performance-preserving rearrangement.' + "\n\n" + MUSIC_REVIEW_RULES)
@@ -439,7 +398,9 @@ def music_generate(
             if "prefer_chengdu_bridge" in sc:
                 enriched["prefer_chengdu_bridge"] = sc["prefer_chengdu_bridge"]
             return structured_result(enriched)
-        return forwarded
+        if wav_b64 is not None:
+            raise ExecutionError("invalid generation receipt")
+        return structured_result(sc)
     records = executor.generate(
         project_id=project_id,
         lyrics=lyrics,
@@ -991,6 +952,9 @@ def music_rate_content(
     project_id: str | None = None,
 ) -> types.CallToolResult:
     """Record content rating (general or nsfw) for a music artifact or task version, including lyrics evaluation rationale. Add-only; cannot clear an existing nsfw rating."""
+    fixed = version_id if version_id.startswith("vfa1_") else None
+    if fixed:
+        version_id = _native_track(project_id, fixed)
     resolved_project_id, resolved_task_id = _resolve_rating_target(version_id, project_id)
     ratings_store = _active_ratings()
     res = ratings_store.rate_content(
@@ -1035,6 +999,8 @@ def music_rate_content(
                     rated_by="skill:k09",
                     task_id=resolved_task_id,
                 )
+    if fixed:
+        res = {**res, "version_id": fixed}
     return structured_result(res)
 
 
@@ -1214,6 +1180,8 @@ async def artifact_content(request: Request) -> Response:
         if not include_nsfw and _active_tasks().is_artifact_nsfw(artifact_id):
             return JSONResponse({"error": "artifact_not_found"}, status_code=404)
         record = _active_store().get(artifact_id)
+        if record.media_type.startswith("audio/"):
+            return JSONResponse({"error": "artifact_not_found"}, status_code=404)
         path = _active_store().content_path(record)
     except (ValueError, ArtifactNotFound):
         return JSONResponse({"error": "artifact_not_found"}, status_code=404)
@@ -1350,7 +1318,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         if path in ("/health", "/music/health") or path.startswith(self.PUBLIC_INTERNAL_PREFIXES):
             return await call_next(request)
         if effective_token is None:
-            if os.getenv("MUSIC_PROJECT_URL") or os.getenv("MUSIC_PROJECT_TOKEN"):
+            if os.getenv("MUSIC_PROJECT_URL") or os.getenv("MUSIC_PROJECT_TOKEN") or path.rstrip("/") in ("/mcp", "/music/mcp"):
                 return JSONResponse({"code":"UNAUTHORIZED"}, status_code=401)
             return await call_next(request)
         authorization = request.headers.get("authorization", "")

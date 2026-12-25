@@ -1,12 +1,15 @@
 """Public music names. Task storage and executor keys remain stable across upgrades."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from .access import CURRENT, standalone
+from .track_bindings import FIXED_INPUTS, resolve_arguments
 from .budget import removed_field, unsupported
 from .results import structured_result
 
@@ -28,6 +31,8 @@ def public_description(description: str) -> str:
 
 
 class MusicServer(MCPServer):
+    resolve_audio = None
+
     async def list_tools(self):
         tools = await super().list_tools()
         return [
@@ -47,4 +52,16 @@ class MusicServer(MCPServer):
         if operation in PUBLIC or operation == AUDIO_IMPORT:
             _log.info("music_call requested=%s canonical=%s operation=%s",
                       name, PUBLIC.get(operation, operation), operation)
+        if operation == AUDIO_IMPORT:
+            raise ValueError("use music.audio.bind with an authorized fixed ID")
+        if self.resolve_audio and (CURRENT.get() is not None or not standalone()):
+            if {"source_url", "content_ref", "audio_wav_base64", "return_wav_base64"} & arguments.keys():
+                raise ValueError("unsupported media transport")
+            bindings = {}
+            arguments = await asyncio.to_thread(resolve_arguments, arguments, self.resolve_audio, bindings)
+            token = FIXED_INPUTS.set(bindings)
+            try:
+                return await super().call_tool(operation, arguments, context)
+            finally:
+                FIXED_INPUTS.reset(token)
         return await super().call_tool(operation, arguments, context)

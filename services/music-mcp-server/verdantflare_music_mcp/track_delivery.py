@@ -14,6 +14,7 @@ from contextlib import closing
 import httpx
 
 from .access import CURRENT, permitted
+from .track_bindings import TrackBindings
 from .artifacts import ArtifactError, ArtifactRecord, ArtifactStore
 
 _AUDIO_OPERATIONS = frozenset({
@@ -142,6 +143,13 @@ class TrackDelivery:
                     if "receipt" in slot:
                         continue
                     slot["receipt"] = self._publish(client, key, source, index, record, slot["write_id"])
+                    # A visible final receipt must already have a resolvable binding.
+                    if all("receipt" in entry for entry in slots):
+                        TrackBindings(self.store).remember(caller, project, [
+                            (entry["receipt"]["artifact_id"], ArtifactRecord.model_validate(item),
+                             {"kind": "music_output", "task_id": task})
+                            for item, entry in zip(json.loads(manifest), slots, strict=True)
+                        ])
                     db.execute("UPDATE batches SET slots=? WHERE organization=? AND actor=? "
                                "AND project=? AND task=?", (json.dumps(slots), *key))
             return [s["receipt"] for s in slots]

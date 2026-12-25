@@ -314,12 +314,12 @@ class TestMusicMcpAndHttpContentRating(unittest.TestCase):
         self.assertTrue(nsfw_item["can_clear_rating"])
         self.assertFalse(nsfw_item["can_mark_rating"])
 
-        # HTTP /artifacts/{id}/content with X-VF-Include-NSFW: 1 returns 200
+        # A rating preference cannot restore the legacy audio stream.
         resp_art_shown = client.get(
             f"/music/artifacts/{self.art_nsfw.artifact_id}/content",
             headers={**headers, "X-VF-Include-NSFW": "1"},
         )
-        self.assertEqual(resp_art_shown.status_code, 200)
+        self.assertEqual(resp_art_shown.status_code, 404)
 
         # Internal clear endpoint requires Bearer auth
         resp_unauth = client.post(

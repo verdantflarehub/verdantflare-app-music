@@ -241,26 +241,10 @@ function createSongStudio() {
     try {
       const original = await call("result", { taskId: selected })
       if (seq !== playId || original.taskId !== selected) return
-      const chunks = []
-      let total = 1, received = 0
-      for (let i = 0; i < total; i++) {
-        const r = await apiRequest("GET", "/api/artifacts/" + original.artifact + "/chunk/" + i)
-        if (seq !== playId) return
-        if (i === 0) total = r.total_chunks
-        if (!Number.isInteger(total) || total < 1 || total > 1024 || r.total_chunks !== total ||
-            r.chunk_index !== i || r.artifact_id !== original.artifact || r.sha256 !== original.sha256 ||
-            r.size !== original.size || r.media_type !== "audio/wav") throw Error("invalid chunk")
-        const bytes = Uint8Array.from(atob(r.data_b64), t => t.charCodeAt(0))
-        received += bytes.length
-        if (received > original.size) throw Error("invalid size")
-        chunks.push(bytes)
-        el("Tip").textContent = "正在读取音频 · " + (i+1) + "/" + total
-      }
-      const blob = new Blob(chunks, { type:"audio/wav" })
+      const blob = await readTrackBlob({id: selected, project: original.projectId}, {
+        artifact_id: original.artifact, sha256: original.sha256, size: original.size, media_type: "audio/wav"
+      })
       const buffer = await blob.arrayBuffer()
-      const digest = await crypto.subtle.digest("SHA-256", buffer)
-      const sha = Array.from(new Uint8Array(digest), x=>x.toString(16).padStart(2,"0")).join("")
-      if (sha !== original.sha256 || received !== original.size) throw Error("invalid digest")
       if (seq !== playId) return
       url = URL.createObjectURL(blob)
       player.src = link.href = url

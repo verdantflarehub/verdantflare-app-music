@@ -300,9 +300,8 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(client.get(path, headers=auth).status_code, 404)
                 with mock.patch.object(server.Access, "_verify", return_value=True):
                     response = client.get(path, headers={**auth, "X-User-Id": "alice", "X-Organization-Id": "org"})
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.content, b"audio")
-                self.assertEqual(response.headers["content-type"], "audio/wav")
+                self.assertEqual(response.status_code, 404)
+                self.assertNotEqual(response.content, b"audio")
 
             # Verify /health and /music/health probes remain unauthenticated while /api/* and /internal/dashboard* require Bearer auth
             probe_app = Starlette(

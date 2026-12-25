@@ -302,7 +302,7 @@ let savedTasksScrollY = 0;
 let isPageActive = true;
 let isComposing = false;
 let pollTimer = null;
-const previewCache = new Map();
+
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
@@ -361,7 +361,7 @@ function normalizeTask(raw) {
     media_type: a.media_type || "application/octet-stream",
     size: a.size || 0,
     sha256: a.sha256 || "",
-    download_path: a.download_path || `/artifacts/${a.artifact_id}/content`,
+
     spec: `${a.media_type?.includes("audio") ? (raw.spec_label || "WAV") : (a.filename?.split(".").pop()?.toUpperCase() || "FILE")} · ${formatBytes(a.size)}`,
   }));
   const parsedLrc = parseLrcLines(raw.lyrics_lrc);
@@ -558,13 +558,13 @@ function initThemeAndBridge() {
       refreshDashboardData(true);
     });
     sdk?.lifecycle?.onDeactivated?.(() => {
-      isPageActive = false; resetAudioPreview(); song.hide();
+      isPageActive = false; resetAudioPreview(); releaseReferenceAudio(); song.hide();
     });
   } catch {}
 
   document.addEventListener("visibilitychange", () => {
     isPageActive = document.visibilityState !== "hidden";
-    if (!isPageActive) resetAudioPreview();
+    if (!isPageActive) { resetAudioPreview(); releaseReferenceAudio(); }
   });
 }
 
@@ -956,11 +956,41 @@ function renderMcpSection() {
   notifyResize();
 }
 
+async function readTrackBlob(task, stem) {
+  const fixed = stem?.artifact_id;
+  if (!/^vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(fixed)
+      || !task?.project || !task.id || !["audio/wav", "audio/mpeg"].includes(stem.media_type)
+      || !Number.isSafeInteger(stem.size) || stem.size < 1 || stem.size > 1 << 30
+      || !/^[a-f0-9]{64}$/.test(stem.sha256)) throw Error("音轨信息不完整");
+  const receipt = await sdk.capabilities.call("artifact.read", {
+    mode: "download", music_task_id: task.id, project_id: task.project, artifact_id: fixed
+  });
+  const handle = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+  const path = receipt?.content_path;
+  if (receipt?.status !== "hit" || receipt.artifact_id !== fixed || receipt.size !== stem.size ||
+      receipt.sha256 !== stem.sha256 || receipt.mime !== stem.media_type ||
+      !new RegExp("^/studio/dashboards/" + handle + "/content/" + handle + "$").test(path)) {
+    throw Error("音轨回执不一致");
+  }
+  const response = await fetch(path, {credentials:"same-origin", mode:"same-origin", redirect:"error", cache:"no-store"});
+  if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== stem.media_type) {
+    throw Error("音轨不可用");
+  }
+  const blob = await response.blob();
+  if (blob.size !== stem.size) throw Error("音轨长度不符");
+  const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  const hash = Array.from(new Uint8Array(digest), x=>x.toString(16).padStart(2,"0")).join("");
+  if (hash !== stem.sha256) throw Error("音轨校验失败");
+  return blob;
+}
+
 let audioRevision = 0, audioLoad = null;
 function resetAudioPreview() {
   audioRevision++; audioLoad = null;
   const audio = $("#audioElement");
-  audio?.pause(); audio?.removeAttribute("src");
+  audio?.pause();
+  if (audio?.src?.startsWith("blob:")) URL.revokeObjectURL(audio.src);
+  audio?.removeAttribute("src");
   $("#playToggleBtn").textContent = "▶ 播放";
   $("#waveProgress").style.width = "0%";
   $("#playerTime").textContent = "00:00 / --:--";
@@ -983,14 +1013,10 @@ async function loadAudioPreviewForStem(stem) {
   const work = (async () => {
     try {
       $("#playerStatusText").textContent = "正在加载音频…";
-      let dataUrl = previewCache.get(stem.artifact_id);
-      if (!dataUrl) {
-        const res = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(stem.artifact_id)}/preview`);
-        if (!res?.data_url) throw Error("未返回可播放音频");
-        dataUrl = res.data_url; previewCache.set(stem.artifact_id, dataUrl);
-      }
+      const blob = await readTrackBlob(currentDetailTask, stem);
       if (epoch !== audioRevision || !isPageActive) return false;
-      audio.src = dataUrl; $("#playerStatusText").textContent = "点击播放";
+      audio.src = URL.createObjectURL(blob);
+      $("#playerStatusText").textContent = "点击播放";
       return true;
     } catch (err) {
       if (epoch === audioRevision) $("#playerStatusText").textContent = `加载失败：${err.message || err}，点击重试`;
@@ -1015,48 +1041,62 @@ async function toggleAudioPlayback() {
   finally { playbackPending = false; }
 }
 
+function releaseReferenceAudio() {
+  for (const el of document.querySelectorAll("audio[data-ref-audio-id]")) {
+    el.pause();
+    if (el.src?.startsWith("blob:")) URL.revokeObjectURL(el.src);
+    el.removeAttribute("src");
+  }
+}
+
 async function hydrateRefAudioPreviews() {
-  const audioEls = Array.from(document.querySelectorAll("audio[data-ref-audio-id]"));
-  for (const el of audioEls) {
-    const artId = el.dataset.refAudioId;
-    if (!artId) continue;
-    try {
-      let dataUrl = previewCache.get(artId);
-      if (!dataUrl) {
-        const res = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artId)}/preview`);
-        if (res?.data_url) {
-          dataUrl = res.data_url;
-          previewCache.set(artId, dataUrl);
-        }
-      }
-      if (dataUrl) {
-        el.src = dataUrl;
-      }
-    } catch {}
+  const task = currentDetailTask;
+  for (const el of document.querySelectorAll("audio[data-ref-audio-id]")) {
+    // Fetch the original only when the user requests playback.
+    const stem = task?.stems.find(s => s.artifact_id === el.dataset.refAudioId);
+    if (!stem) continue;
+    el.addEventListener("click", async () => {
+      if (el.src) return;
+      try {
+        const blob = await readTrackBlob(task, stem);
+        if (!isPageActive || !el.isConnected || currentDetailTask !== task) return;
+        el.src = URL.createObjectURL(blob);
+        await el.play();
+      } catch { showBanner("参考音轨不可用", true); }
+    });
   }
 }
 
 async function downloadArtifactLossless(artifactId, filename) {
   try {
     showBanner(`正在准备下载 ${filename}...`);
-    const first = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artifactId)}/chunk/0`);
-    const totalChunks = Number(first.total_chunks) || 1;
-    const chunks = [first.data_b64];
-    for (let i = 1; i < totalChunks; i++) {
-      const next = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artifactId)}/chunk/${i}`);
-      chunks.push(next.data_b64);
+    const task = currentDetailTask;
+    const stem = task?.stems.find(s => s.artifact_id === artifactId);
+    if (!stem) throw Error("文件不可用");
+    let blob;
+    if (stem.media_type.startsWith("audio/")) {
+      blob = await readTrackBlob(task, stem);
+      if (!isPageActive || currentDetailTask !== task) return;
+    } else {
+      const first = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artifactId)}/chunk/0`);
+      const totalChunks = Number(first.total_chunks) || 1;
+      const chunks = [first.data_b64];
+      for (let i = 1; i < totalChunks; i++) {
+        const next = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artifactId)}/chunk/${i}`);
+        chunks.push(next.data_b64);
+      }
+      const byteArrays = chunks.map((b64) => {
+        const bin = atob(b64);
+        const arr = new Uint8Array(bin.length);
+        for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+        return arr;
+      });
+      blob = new Blob(byteArrays, { type: first.media_type || "application/octet-stream" });
     }
-    const byteArrays = chunks.map((b64) => {
-      const bin = atob(b64);
-      const arr = new Uint8Array(bin.length);
-      for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
-      return arr;
-    });
-    const blob = new Blob(byteArrays, { type: first.media_type || "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = first.filename || filename || `${artifactId}.bin`;
+    a.download = stem.name || filename || `${artifactId}.bin`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1130,6 +1170,7 @@ async function renderTaskDetail(taskId) {
   }
   if (!t) { showBanner("任务不存在或无权访问", true); return; }
 
+  releaseReferenceAudio();
   currentDetailTask = t;
   activeStemIdx = 0;
   if ($("#titleEditBar")) $("#titleEditBar").hidden = true;

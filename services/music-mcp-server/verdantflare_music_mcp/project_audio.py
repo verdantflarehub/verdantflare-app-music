@@ -17,6 +17,7 @@ import httpx
 
 from .artifacts import (
     ArtifactError,
+    ArtifactNotFound,
     ArtifactRecord,
     ArtifactStore,
     require_filename,
@@ -111,6 +112,8 @@ def validate_source_spec(source: Any) -> dict[str, str]:
         raise ValueError("source must be an object")
     kind = source.get("kind")
     if kind == "project_file":
+        if set(source) == {"kind", "revision_id"}:
+            return {"kind": "project_file", "revision_id": _require_id(source["revision_id"], "source.revision_id")}
         if set(source.keys()) != {"kind", "revision_id", "file_id"}:
             raise ValueError("project_file source requires exactly kind, revision_id, and file_id")
         return {
@@ -368,6 +371,16 @@ class ProjectAudioImporter:
         src = validate_source_spec(source)
         verified_caller = _normalize_caller(caller)
 
+        def cached_audio(ref):
+            native = deterministic_project_audio_id(verified_caller["organization_id"], project, ref)
+            try:
+                record, data = store.read(native, project)
+            except ArtifactNotFound:
+                return None
+            if record.sha256 != digest or record.media_type != media_type:
+                raise ArtifactError("cached audio mismatch")
+            return data
+
         proj_cli, close_proj = self._project()
         art_cli, close_art = self._artifact()
         speech_cli: _PeerHTTPClient | None = None
@@ -383,13 +396,13 @@ class ProjectAudioImporter:
                 "/internal/v1/project/open",
                 json_body={"project_id": project, "require_write": True},
             )
-            if write_open.get("can_write") is False:
+            if write_open.get("project_id") != project or write_open.get("can_write") is not True:
                 raise ExecutionError("Project permission denied")
 
             source_receipt: dict[str, Any]
             if src["kind"] == "project_file":
                 rev_id = src["revision_id"]
-                file_id = src["file_id"]
+                file_id = src.get("file_id")
                 rev_open = proj_cli.request_json(
                     verified_caller,
                     "POST",
@@ -400,11 +413,16 @@ class ProjectAudioImporter:
                 files = manifest.get("files") if isinstance(manifest.get("files"), list) else rev_open.get("files")
                 if not isinstance(files, list):
                     raise ExecutionError("Project revision manifest files missing")
-                matched_file = None
-                for entry in files:
-                    if isinstance(entry, dict) and entry.get("file_id") == file_id:
-                        matched_file = entry
-                        break
+                if rev_open.get("project_id") != project or rev_open.get("revision_id") != rev_id:
+                    raise ExecutionError("Project revision mismatch")
+                matches = [entry for entry in files if isinstance(entry, dict) and (
+                    entry.get("file_id") == file_id if file_id else
+                    isinstance(entry.get("content_ref"), dict) and artifact_id is not None and
+                    entry["content_ref"].get("version_id") == artifact_id[5:]
+                )]
+                if len(matches) != 1:
+                    raise ExecutionError("Project audio source missing or ambiguous")
+                matched_file = matches[0]
                 ref = authorized_ref(matched_file, "Project revision does not contain matching file_id and content_ref")
                 query = urlencode({
                     "store_id": ref["store_id"],
@@ -419,15 +437,15 @@ class ProjectAudioImporter:
                     query=query,
                     expected_ref=ref,
                     expected_sha256=digest,
-                    project_header=None,
+                    project_header=None, cached=cached_audio(ref),
                 )
                 source_receipt = {
                     "kind": "project_file",
                     "revision_id": rev_id,
                     "file_id": file_id,
                 }
-                if isinstance(matched_file.get("path"), str) and matched_file["path"]:
-                    source_receipt["path"] = matched_file["path"]
+                if not file_id:
+                    source_receipt.pop("file_id")
             else:
                 assert speech_cli is not None
                 task_id = src["task_id"]
@@ -446,27 +464,46 @@ class ProjectAudioImporter:
                 if task_obj.get("status") != "succeeded":
                     raise ExecutionError("Speech task is not in succeeded state")
                 outputs = task_obj.get("outputs") if isinstance(task_obj.get("outputs"), list) else []
-                matched_out = None
-                for item in outputs:
-                    if isinstance(item, dict) and item.get("name") == output_name:
-                        matched_out = item
-                        break
-                ref = authorized_ref(matched_out, "Speech task output does not match output_name and content_ref")
+                matches = [item for item in outputs if isinstance(item, dict) and item.get("name") == output_name]
+                if len(matches) != 1 or task_obj.get("review") == "rejected":
+                    raise ExecutionError("Speech output unavailable")
+                matched_out = matches[0]
+                if "artifact_id" in matched_out:
+                    if (not artifact_id or matched_out["artifact_id"] != artifact_id
+                            or matched_out.get("sha256") != digest or matched_out.get("mime") != "audio/wav"):
+                        raise ExecutionError("Speech output mismatch")
+                    resolved = art_cli.request_json(
+                        verified_caller, "POST", "/v2/artifacts/media/resolve", project_id=project,
+                        json_body={"project_id": project, "artifact_id": artifact_id},
+                    )
+                    origin = resolved.get("source") or {}
+                    if (resolved.get("version_id") != artifact_id[5:] or resolved.get("sha256") != digest
+                            or resolved.get("organization_id") != verified_caller["organization_id"]
+                            or resolved.get("mime") != "audio/wav" or resolved.get("size") != matched_out.get("size")
+                            or origin.get("project_id") != project or origin.get("task_id") != task_id
+                            or origin.get("kind") != "task_output" or origin.get("service_id") != "speech"):
+                        raise ExecutionError("Speech version provenance mismatch")
+                    ref = validate_content_ref({k: resolved.get(k) for k in ("store_id", "artifact_id", "version_id")})
+                else:
+                    ref = authorized_ref(matched_out, "Speech task output does not match output_name and content_ref")
                 if isinstance(matched_out.get("sha256"), str) and matched_out["sha256"].lower() != digest:
                     raise ExecutionError("Speech task output SHA-256 does not match expected_sha256")
                 query = urlencode({
                     "store_id": ref["store_id"],
                     "artifact_id": ref["artifact_id"],
                 })
-                payload = self._fetch_verified_artifact(
-                    art_cli,
-                    verified_caller,
-                    version_id=ref["version_id"],
-                    query=query,
-                    expected_ref=ref,
-                    expected_sha256=digest,
-                    project_header=project,
-                )
+                if "artifact_id" in matched_out:
+                    payload = cached_audio(ref) or art_cli.request_bytes(
+                        verified_caller, "GET", f"/v2/artifacts/media/{artifact_id}/content",
+                        project_id=project, max_bytes=MAX_PROJECT_AUDIO_BYTES,
+                    )
+                    if len(payload) != resolved["size"] or hashlib.sha256(payload).hexdigest() != digest:
+                        raise ArtifactError("Speech content mismatch")
+                else:
+                    payload = self._fetch_verified_artifact(
+                        art_cli, verified_caller, version_id=ref["version_id"], query=query,
+                        expected_ref=ref, expected_sha256=digest, project_header=project,
+                    )
                 cand_state = task_obj.get("candidate_state")
                 if cand_state is None:
                     cand_state = detail.get("candidate_state")
@@ -510,6 +547,32 @@ class ProjectAudioImporter:
             if close_speech and speech_cli is not None:
                 speech_cli.close()
 
+    def restore_output(self, store, caller, project, fixed, task, native, digest, filename):
+        """Restore an evicted server cache entry without creating another version."""
+        peer, close = self._artifact()
+        actor = _normalize_caller(caller)
+        try:
+            meta = peer.request_json(actor, "POST", "/v2/artifacts/media/resolve", project_id=project,
+                                     json_body={"project_id": project, "artifact_id": fixed})
+            if (meta.get("organization_id") != actor["organization_id"] or meta.get("created_by") != actor["user_id"]
+                    or meta.get("sha256") != digest or meta.get("mime") not in {"audio/wav", "audio/mpeg"}
+                    or meta.get("version_id") != fixed[5:] or type(meta.get("size")) is not int
+                    or not 0 < meta["size"] <= 1 << 30
+                    or meta.get("source") != {"kind": "task_output", "service_id": "music",
+                                               "project_id": project, "run_id": task["task_id"]}):
+                raise ArtifactError("music source mismatch")
+            data = peer.request_bytes(actor, "GET", f"/v2/artifacts/media/{fixed}/content",
+                                      project_id=project, max_bytes=meta["size"])
+            if len(data) != meta["size"] or hashlib.sha256(data).hexdigest() != digest:
+                raise ArtifactError("music output mismatch")
+            return store.create_or_get_deterministic(
+                artifact_id=native, project_id=project, operation=task["operation"], filename=filename,
+                media_type=meta["mime"], payload=data, expected_sha256=digest,
+            )
+        finally:
+            if close:
+                peer.close()
+
     @staticmethod
     def _fetch_verified_artifact(
         art_cli: _PeerHTTPClient,
@@ -520,6 +583,7 @@ class ProjectAudioImporter:
         expected_ref: dict[str, str],
         expected_sha256: str,
         project_header: str | None,
+        cached: bytes | None = None,
     ) -> bytes:
         base_path = f"/v2/artifacts/{version_id}"
         meta = art_cli.request_json(
@@ -537,7 +601,7 @@ class ProjectAudioImporter:
         meta_sha = str(meta.get("sha256") or "").lower()
         if meta_sha != expected_sha256:
             raise ArtifactError("artifact SHA-256 does not match expected_sha256")
-        payload = art_cli.request_bytes(
+        payload = cached or art_cli.request_bytes(
             caller,
             "GET",
             f"{base_path}/content?{query}",

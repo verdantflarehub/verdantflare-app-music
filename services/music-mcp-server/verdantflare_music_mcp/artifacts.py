@@ -205,6 +205,22 @@ class ArtifactStore:
         final_directory = self.artifacts_root / target_id
         if final_directory.is_dir():
             existing = self.get(target_id, project_id=project)
+            # When only the payload was evicted, recreate it from a verified
+            # receipt. Never replace an existing file, link or metadata.
+            cached_path = final_directory / existing.filename
+            if (existing.sha256 == expected_sha256 and existing.size == len(payload)
+                    and existing.operation == operation and existing.media_type == media_type
+                    and existing.filename == safe_filename and not cached_path.exists()
+                    and not cached_path.is_symlink() and final_directory.resolve().parent == self.artifacts_root):
+                with tempfile.NamedTemporaryFile(dir=final_directory, delete=False) as tmp:
+                    tmp.write(payload)
+                try:
+                    try:
+                        os.link(tmp.name, cached_path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
             _, existing_bytes = self.read(target_id, project)
             if existing.sha256 != expected_sha256 or len(existing_bytes) != len(payload):
                 raise ArtifactError("deterministic artifact content conflict")

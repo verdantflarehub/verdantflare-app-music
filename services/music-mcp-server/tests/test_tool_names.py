@@ -39,7 +39,10 @@ class MusicNamesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_audio_import_is_not_a_general_alias_and_failure_is_not_retried(self):
         with patch.object(MCPServer, "call_tool", autospec=True, side_effect=RuntimeError) as dispatch:
-            for requested in (AUDIO_IMPORT, "music.asset.import", "music.unknown", "music.mix.render"):
+            with self.assertRaises(ValueError):
+                await mcp.call_tool(AUDIO_IMPORT, {"source_url": "https://example.invalid"})
+            dispatch.assert_not_called()
+            for requested in ("music.asset.import", "music.unknown", "music.mix.render"):
                 dispatch.reset_mock()
                 with self.assertRaises(RuntimeError):
                     await mcp.call_tool(requested, {})

@@ -260,15 +260,12 @@ class DashboardAndTasksTest(unittest.TestCase):
                 self.assertEqual(len(dash_mcp_resp.json()["tools"]), 31)
                 self.assertIn("music.audio.bind", [t["name"] for t in dash_mcp_resp.json()["tools"]])
 
-                # 5. Audio preview & lossless chunk download
-                prev_resp = client.get(f"/api/artifacts/{rec.artifact_id}/preview", headers=auth_headers)
-                self.assertEqual(prev_resp.status_code, 200)
-                self.assertTrue(prev_resp.json()["data_url"].startswith("data:audio/"))
-
-                chunk_resp = client.get(f"/api/artifacts/{rec.artifact_id}/chunk/0", headers=auth_headers)
-                self.assertEqual(chunk_resp.status_code, 200)
-                raw_back = base64.b64decode(chunk_resp.json()["data_b64"])
-                self.assertEqual(raw_back, wav_payload)
+                # Legacy audio transport is denied even for the owner.
+                for suffix in ("preview", "chunk/0"):
+                    resp = client.get(f"/api/artifacts/{rec.artifact_id}/{suffix}", headers=auth_headers)
+                    self.assertEqual(resp.status_code, 404)
+                self.assertNotIn("download_path", dash_resp.text)
+                self.assertNotIn(rec.artifact_id, dash_resp.text)
 
                 # 6. Task card three-dots menu APIs: content-rating (mark & clear) and delete
                 mark_resp = client.post(
