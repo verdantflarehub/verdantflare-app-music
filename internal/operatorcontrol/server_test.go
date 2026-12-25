@@ -84,6 +84,7 @@ func TestMusic3TwoCardGPULeaseAndChengduBridgeFallback(t *testing.T) {
 	leases := &recordingLeaseClient{}
 	srv := NewServer(Music3Spec())
 	srv.Leases = leases
+	t.Setenv("MUSIC3_HANDOFF_DIR", t.TempDir())
 	srv.LocalEngineURL = localEngine.URL
 	srv.ChengduBridgeURL = chengduBridge.URL
 
@@ -105,6 +106,24 @@ func TestMusic3TwoCardGPULeaseAndChengduBridgeFallback(t *testing.T) {
 	}
 	if !strings.Contains(w1.Body.String(), `"execution_route":"local_5090_2gpu"`) || !strings.Contains(w1.Body.String(), `"gpu_count":2`) {
 		t.Fatalf("unexpected local response: %s", w1.Body.String())
+	}
+
+	for _, tc := range []struct {
+		user, body string
+		status     int
+	}{
+		{"u1", bodyLocal, 200},
+		{"u2", bodyLocal, 409},
+		{"u1", strings.Replace(bodyLocal, `"request_id"`, `"return_wav_base64":true,"request_id"`, 1), 400},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tc.body))
+		req.Header.Set("X-User-Id", tc.user)
+		req.Header.Set("X-Organization-Id", "org-1")
+		out := httptest.NewRecorder()
+		srv.ServeHTTP(out, req)
+		if out.Code != tc.status || strings.Contains(out.Body.String(), "base64") || localHits != 1 {
+			t.Fatalf("unsafe replay status=%d hits=%d", out.Code, localHits)
+		}
 	}
 
 	// 2. When local 5090 2-card lease is busy, fallback automatically routes via Chengdu cross-cluster bridge
@@ -138,7 +157,7 @@ func TestUVR5ResidentGPUAndManualScale0And1(t *testing.T) {
 	}
 
 	// Resident task dispatch does NOT scale down to 0
-	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"uvr5.separate","arguments":{"project_id":"prj-1","audio_asset_id":"art-wav-1","request_id":"uvr-1"}}}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"uvr5.separate","arguments":{"project_id":"prj-1","audio_asset_id":"vfa1_019b1234-4321-7123-8123-123456789abc","request_id":"uvr-1"}}}`))
 	req.Header.Set("X-User-Id", "u1")
 	req.Header.Set("X-Organization-Id", "org-1")
 	w := httptest.NewRecorder()
@@ -181,7 +200,7 @@ func TestRVCCPUModeZeroGPULeaseRequests(t *testing.T) {
 	}
 
 	// 1. rvc.convert MCP call -> 0 GPU lease requests
-	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"rvc.convert","arguments":{"project_id":"prj-1","audio_asset_id":"art-vocal","model_id":"mengsk-demo-v1","request_id":"rvc-1"}}}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"rvc.convert","arguments":{"project_id":"prj-1","audio_asset_id":"vfa1_019b1234-4321-7123-8123-123456789abc","model_id":"mengsk-demo-v1","request_id":"rvc-1"}}}`))
 	req.Header.Set("X-User-Id", "u1")
 	req.Header.Set("X-Organization-Id", "org-1")
 	w := httptest.NewRecorder()
@@ -243,5 +262,23 @@ func TestAllFiveMusicOperatorsToolsACLAndStopGate(t *testing.T) {
 				t.Fatalf("%s expected 409 APP_STOPPED, got %d %s", spec.AppID, wStop.Code, wStop.Body.String())
 			}
 		})
+	}
+}
+
+func TestOperatorAudioInputs(t *testing.T) {
+	const fixed = "vfa1_019b1234-4321-7123-8123-123456789abc"
+	if unsupportedMedia(map[string]any{"audio_asset_ids": []any{fixed}, "voice_prefix_asset_id": fixed}) {
+		t.Fatal("fixed rejected")
+	}
+	for _, params := range []map[string]any{
+		{"audio_asset_ids": []any{fixed, "art_old"}},
+		{"voice_prefix_asset_id": "https://invalid.example/file"},
+		{"audio_asset_id": "art_native"},
+		{"options": map[string]any{"audio_wav_base64": "AA=="}},
+		{"return_wav_base64": false},
+	} {
+		if !unsupportedMedia(params) {
+			t.Fatal("legacy media accepted")
+		}
 	}
 }

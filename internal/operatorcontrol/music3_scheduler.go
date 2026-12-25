@@ -3,7 +3,6 @@ package operatorcontrol
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -720,25 +719,25 @@ func (e *Music3Executor) settleLeaseAfterRuntimeReclaim(ctx context.Context, cur
 	}
 }
 
-func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecord) (route string, gpuUsed int, result map[string]any, transient map[string]any, err error) {
+func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecord) (route string, gpuUsed int, result map[string]any, err error) {
 	poll := e.PollTick
 	if poll <= 0 {
 		poll = time.Second
 	}
 	for !e.slotMu.TryLock() {
 		if e.StopGate != nil && e.StopGate.IsStopped(ctx) {
-			return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
+			return "local_5090_2gpu", 2, nil, ErrAppStopped
 		}
 		select {
 		case <-ctx.Done():
-			return "local_5090_2gpu", 2, nil, nil, ctx.Err()
+			return "local_5090_2gpu", 2, nil, ctx.Err()
 		case <-time.After(min(poll, 500*time.Millisecond)):
 		}
 	}
 	defer e.slotMu.Unlock()
 
 	if e.StopGate != nil && e.StopGate.IsStoppedFresh(ctx) {
-		return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
+		return "local_5090_2gpu", 2, nil, ErrAppStopped
 	}
 
 	execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Minute)
@@ -760,14 +759,14 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 				if e.StopGate != nil {
 					e.StopGate.MarkStopped()
 				}
-				return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
+				return "local_5090_2gpu", 2, nil, ErrAppStopped
 			}
 			bridgeURL := strings.TrimRight(strings.TrimSpace(srv.ChengduBridgeURL), "/")
 			if bridgeURL != "" {
-				res, trans, bErr := srv.invokeMusic3ChengduBridge(ctx, bridgeURL, rec.Params)
-				return "chengdu_bridge", 0, res, trans, bErr
+				res, bErr := srv.invokeMusic3ChengduBridge(ctx, bridgeURL, rec)
+				return "chengdu_bridge", 0, res, bErr
 			}
-			return "local_5090_2gpu", 2, nil, nil, lErr
+			return "local_5090_2gpu", 2, nil, lErr
 		}
 		lease = acq
 		hasLease = true
@@ -871,7 +870,7 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 
 	if !workerReady {
 		if e.StopGate != nil && e.StopGate.IsStoppedFresh(execCtx) {
-			return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
+			return "local_5090_2gpu", 2, nil, ErrAppStopped
 		}
 		if e.Runtime != nil && lease.LeaseID != "" {
 			warmBody, _ := json.Marshal(map[string]any{"leaseId": lease.LeaseID})
@@ -885,10 +884,10 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 					if e.StopGate != nil {
 						e.StopGate.MarkStopped()
 					}
-					return "local_5090_2gpu", 2, nil, nil, ErrAppStopped
+					return "local_5090_2gpu", 2, nil, ErrAppStopped
 				}
 				settled = true
-				return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("RUNTIME_WARM_FAILED: %s", msg)
+				return "local_5090_2gpu", 2, nil, fmt.Errorf("RUNTIME_WARM_FAILED: %s", msg)
 			}
 		}
 		waitDur := e.StartupWait
@@ -898,19 +897,19 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 		deadline := time.Now().Add(waitDur)
 		for !workerReady {
 			if time.Now().After(deadline) {
-				return "local_5090_2gpu", 2, nil, nil, errors.New("RUNTIME_NOT_READY: music-minimax-music3 worker startup timed out")
+				return "local_5090_2gpu", 2, nil, errors.New("RUNTIME_NOT_READY: music-minimax-music3 worker startup timed out")
 			}
 			select {
 			case <-time.After(poll):
 			case <-execCtx.Done():
-				return "local_5090_2gpu", 2, nil, nil, execCtx.Err()
+				return "local_5090_2gpu", 2, nil, execCtx.Err()
 			}
 			hd, workerReady = e.probeHealth(execCtx)
 			// Bind :5056 target immediately on warming 503 identity evidence so 2-GPU SGLang weight load (>60s)
 			// never trips Station Runtime's 60s UnboundBindDeadline.
 			if !earlyBound && hasLease && e.Leases != nil && hd != nil && validWarmingIdentity(hd.RuntimeIdentity) {
 				if bErr := bindLease(hd.RuntimeIdentity); bErr != nil {
-					return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
+					return "local_5090_2gpu", 2, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
 				}
 				earlyBound = true
 				boundIdent = hd.RuntimeIdentity
@@ -921,10 +920,10 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 	if hasLease && e.Leases != nil && hd != nil && validWarmingIdentity(hd.RuntimeIdentity) {
 		if !earlyBound {
 			if bErr := bindLease(hd.RuntimeIdentity); bErr != nil {
-				return "local_5090_2gpu", 2, nil, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
+				return "local_5090_2gpu", 2, nil, fmt.Errorf("LEASE_BIND_FAILED: %w", bErr)
 			}
 		} else if !sameBoundIdentity(boundIdent, hd.RuntimeIdentity) {
-			return "local_5090_2gpu", 2, nil, nil, errors.New("LEASE_BIND_FAILED: worker runtime_identity changed during cold start")
+			return "local_5090_2gpu", 2, nil, errors.New("LEASE_BIND_FAILED: worker runtime_identity changed during cold start")
 		}
 	}
 
@@ -937,24 +936,21 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 		baseURL = strings.TrimRight(strings.TrimSpace(srv.LocalEngineURL), "/")
 	}
 	if baseURL == "" {
-		return "local_5090_2gpu", 2, nil, nil, errors.New("MUSIC3_ENGINE_URL_NOT_CONFIGURED")
+		return "local_5090_2gpu", 2, nil, errors.New("MUSIC3_ENGINE_URL_NOT_CONFIGURED")
 	}
 
 	res, wavBytes, iErr := srv.invokeMusic3Raw(execCtx, baseURL, rec.Params, curLease.GrantHeaders(), e.InferenceClient)
 	if iErr != nil {
-		return "local_5090_2gpu", 2, nil, nil, iErr
+		return "local_5090_2gpu", 2, nil, iErr
 	}
 	if curLease.LeaseID != "" {
 		res["lease_id"] = curLease.LeaseID
 		res["fencing_token"] = curLease.FencingToken
 	}
-	var trans map[string]any
-	if wantB64, _ := rec.Params["return_wav_base64"].(bool); wantB64 && len(wavBytes) > 0 {
-		trans = map[string]any{
-			"audio_wav_base64": base64.StdEncoding.EncodeToString(wavBytes),
-		}
+	if err := publishWAV(rec, res, wavBytes); err != nil {
+		return "local_5090_2gpu", 2, nil, err
 	}
-	return "local_5090_2gpu", 2, res, trans, nil
+	return "local_5090_2gpu", 2, res, nil
 }
 
 func firstNonEmptyStr(vals ...string) string {

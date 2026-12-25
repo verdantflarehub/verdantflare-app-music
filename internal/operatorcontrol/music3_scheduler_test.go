@@ -3,7 +3,6 @@ package operatorcontrol
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +182,7 @@ func TestMusic3ExecutorFullTwoCardColdStartBindHeartbeatAndReclaim(t *testing.T)
 	srv.Runtime = rt
 	srv.Leases = leases
 	srv.IsStopped = gate.IsStoppedFresh
+	t.Setenv("MUSIC3_HANDOFF_DIR", t.TempDir())
 	srv.LocalEngineURL = worker.URL
 	srv.Music3Exec = &Music3Executor{
 		EngineURL:       worker.URL,
@@ -197,7 +197,7 @@ func TestMusic3ExecutorFullTwoCardColdStartBindHeartbeatAndReclaim(t *testing.T)
 		InferenceClient: worker.Client(),
 	}
 
-	rpcReq := `{"jsonrpc":"2.0","id":"m3-1","method":"tools/call","params":{"name":"music3.generate","arguments":{"project_id":"prj-mv","lyrics":"[Instrumental]","instructions":"172 BPM atmospheric liquid drum and bass piano","return_wav_base64":true,"request_id":"req-dual-cold-1"}}}`
+	rpcReq := `{"jsonrpc":"2.0","id":"m3-1","method":"tools/call","params":{"name":"music3.generate","arguments":{"project_id":"prj-mv","lyrics":"[Instrumental]","instructions":"172 BPM atmospheric liquid drum and bass piano","request_id":"req-dual-cold-1"}}}`
 	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(rpcReq))
 	req.Header.Set("X-User-Id", "u-mengsk")
 	req.Header.Set("X-Organization-Id", "org-vf")
@@ -216,9 +216,13 @@ func TestMusic3ExecutorFullTwoCardColdStartBindHeartbeatAndReclaim(t *testing.T)
 	if rpcResp.Result["status"] != "succeeded" || rpcResp.Result["execution_route"] != "local_5090_2gpu" {
 		t.Fatalf("unexpected result metadata: %+v", rpcResp.Result)
 	}
-	gotWAV, err := base64.StdEncoding.DecodeString(rpcResp.Result["audio_wav_base64"].(string))
+	if strings.Contains(w.Body.String(), "base64") {
+		t.Fatal("audio leaked")
+	}
+	key := handoffKey(TaskRecord{OrganizationID: "org-vf", UserID: "u-mengsk", ProjectID: "prj-mv", IdempotencyKey: "req-dual-cold-1"})
+	gotWAV, err := os.ReadFile(filepath.Join(os.Getenv("MUSIC3_HANDOFF_DIR"), key, "audio.wav"))
 	if err != nil || !bytes.Equal(gotWAV, fakeWAV) {
-		t.Fatalf("audio_wav_base64 mismatch: err=%v len=%d", err, len(gotWAV))
+		t.Fatal("private WAV mismatch")
 	}
 
 	// Verify PostgreSQL ledger did NOT bloat with audio_wav_base64
@@ -379,6 +383,7 @@ func TestMusic3ExecutorEarlyBindsOnWarming503BeforeReady200(t *testing.T) {
 	srv.Runtime = rt
 	srv.Leases = leases
 	srv.IsStopped = gate.IsStoppedFresh
+	t.Setenv("MUSIC3_HANDOFF_DIR", t.TempDir())
 	srv.LocalEngineURL = worker.URL
 	srv.Music3Exec = &Music3Executor{
 		EngineURL:       worker.URL,

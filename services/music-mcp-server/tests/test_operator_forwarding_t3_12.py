@@ -1,7 +1,11 @@
 """T3.12 unit tests for Music MCP D4 controlled operator forwarding across all 5 operators."""
 from __future__ import annotations
 
-import base64
+import hashlib
+import time
+import uuid
+from verdantflare_music_mcp import handoff, song_requests
+from verdantflare_music_mcp.artifacts import ArtifactError
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
@@ -64,8 +68,16 @@ class _MockMusicOperatorHandler(BaseHTTPRequestHandler):
             "execution_route": "local_5090_2gpu",
             "gpu_count": 2,
         }
-        if tool_name == "music3.generate" and args.get("return_wav_base64") and type(self).wav_bytes:
-            result_doc["audio_wav_base64"] = base64.b64encode(type(self).wav_bytes).decode("ascii")
+        if tool_name == "music3.generate" and type(self).wav_bytes:
+            key = handoff.scope({"user_id": self.headers["X-User-Id"],
+                                 "organization_id": self.headers["X-Organization-Id"]},
+                                args["project_id"], args["request_id"])
+            folder = handoff.directory() / key
+            folder.mkdir()
+            wav = type(self).wav_bytes
+            result_doc.update(audio_sha256=hashlib.sha256(wav).hexdigest(), audio_bytes=len(wav))
+            (folder / "audio.wav").write_bytes(wav)
+            (folder / "receipt.json").write_text(json.dumps(dict(result_doc, scope=key)))
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -81,6 +93,11 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
         _MockMusicOperatorHandler.calls = []
         _MockMusicOperatorHandler.stopped = False
         _MockMusicOperatorHandler.wav_bytes = None
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        env = patch.dict(os.environ, {"MUSIC3_HANDOFF_DIR": temp.name})
+        env.start()
+        self.addCleanup(env.stop)
         self.httpd = HTTPServer(("127.0.0.1", 0), _MockMusicOperatorHandler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -155,7 +172,7 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
         finally:
             MUSIC_CALLER.reset(tok)
 
-    def test_music3_operator_wav_base64_persists_artifact_and_task_record(self) -> None:
+    def test_music3_operator_private_wav_persists_artifact_and_task_record(self) -> None:
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(2)
@@ -192,11 +209,22 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
                     self.assertEqual(sc["canonical_tool"], "music3.generate")
                     self.assertEqual(sc["operator_app_id"], "music-minimax-music3")
                     self.assertEqual(sc["operator_task_id"], "op-music3.generate-1")
+                    self.assertNotIn("base64", json.dumps(_MockMusicOperatorHandler.calls))
                     self.assertEqual(len(sc["artifacts"]), 1)
                     art_id = sc["artifacts"][0]["artifact_id"]
                     self.assertEqual(sc["artifacts"][0]["filename"], "Demo_Candidate_1.wav")
                     _, stored_bytes = temp_store.read(art_id, "prj-mv-1")
                     self.assertEqual(stored_bytes, _MockMusicOperatorHandler.wav_bytes)
+
+                    args = _MockMusicOperatorHandler.calls[0]["payload"]["params"]["arguments"]
+                    key = handoff.scope(MUSIC_CALLER.get(), "prj-mv-1", args["request_id"])
+                    with self.assertRaises(ArtifactError):
+                        handoff.read_output(key, {"task_id": "different"})
+                    with self.assertRaises(ArtifactError):
+                        handoff.read_output(handoff.scope(MUSIC_CALLER.get(), "other", args["request_id"]))
+                    (handoff.directory() / key / "audio.wav").write_bytes(b"corrupt")
+                    with self.assertRaises(ArtifactError):
+                        handoff.read_output(key)
 
                     listed = music_list(project_id="prj-mv-1")
                     self.assertEqual(listed.structured_content["total"], 1)
@@ -211,3 +239,37 @@ class TestMusicOperatorForwardingT312(unittest.TestCase):
                     self.assertEqual(rated.structured_content["rating"], "general")
             finally:
                 MUSIC_CALLER.reset(tok)
+
+    def test_lost_reply_recovers_without_second_call(self):
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as stream:
+            stream.setparams((1, 2, 48000, 0, "NONE", ""))
+            stream.writeframes(bytes(9600))
+        _MockMusicOperatorHandler.wav_bytes = audio.getvalue()
+        owner = {"user_id": "user", "organization_id": "org"}
+        token = MUSIC_CALLER.set(owner)
+        self.addCleanup(MUSIC_CALLER.reset, token)
+        request = str(uuid.uuid4())
+        params = dict(project_id="personal", lyrics="[Instrumental]", instructions="test",
+                      request_id=request, candidate_number=1, seed=3, max_duration_seconds=30)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ArtifactStore(Path(tmp))
+            ratings = ContentRatingStore(Path(tmp) / "tasks.db", domain="music")
+            with (
+                patch.dict(os.environ, {"MUSIC3_OPERATOR_MCP_URL": self.mcp_url}),
+                patch.object(server_mod, "artifacts", store),
+                patch.object(server_mod, "tasks", TaskStore(store, ratings=ratings)),
+            ):
+                with patch.object(handoff, "read_output", side_effect=TimeoutError):
+                    self.assertEqual(music_generate(**params).structured_content["status"], "running")
+                    deadline = time.monotonic() + 4
+                    while time.monotonic() < deadline:
+                        state = song_requests.receipt(store, owner, "personal", request)["status"]
+                        if state != "running":
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(state, "unknown")
+                recovered = music_generate(**params).structured_content
+                self.assertEqual(recovered["status"], "completed")
+                self.assertEqual(recovered, music_generate(**params).structured_content)
+                self.assertEqual(len(_MockMusicOperatorHandler.calls), 1)

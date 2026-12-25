@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import base64
+from . import handoff
 import contextlib
 from contextvars import ContextVar
 import hmac
@@ -174,8 +174,10 @@ def _forward_music_operator(
     fields = ("task_id", "request_id", "status", "execution_mode", "execution_route",
               "gpu_count", "created_at", "prefer_chengdu_bridge")
     res = {k: response[k] for k in fields if k in response and isinstance(response[k], (str, bool, int))}
-    if canonical_tool == "music3.generate" and arguments.get("return_wav_base64"):
-        res["audio_wav_base64"] = response.get("audio_wav_base64")
+    if canonical_tool == "music3.generate":
+        for k in ("audio_sha256", "audio_bytes"):
+            if k in response:
+                res[k] = response[k]
     res["deprecated_alias"] = True
     res["canonical_tool"] = canonical_tool
     res["operator_app_id"] = operator_app_id
@@ -324,10 +326,10 @@ def music_generate(
         raise TaskNotFound("project unavailable")
     op_url = os.environ.get("MUSIC3_OPERATOR_MCP_URL", "").strip()
     if request_id is not None:
-        if not op_url:
+        if not op_url or not handoff.ready():
             raise ValueError("local Music3 operator unavailable")
         return structured_result(song_requests.receipt(
-            _active_store(), MUSIC_CALLER.get(), project_id, request_id, generate=music_generate,
+            _active_store(), MUSIC_CALLER.get(), project_id, request_id, generate=music_generate, allow_recovery=True,
             params={"lyrics": lyrics, "instructions": instructions, "candidate_number": candidate_number,
                     "seed": seed, "max_duration_seconds": max_duration_seconds},
         ))
@@ -342,65 +344,72 @@ def music_generate(
         if not 1.0 <= max_duration_seconds <= 300.0:
             raise ValueError("max_duration_seconds must be between 1 and 300")
         prefer_bridge = os.environ.get("MUSIC3_CHENGDU_BRIDGE_ENABLED", "").strip().lower() == "true"
-        forwarded = _forward_music_operator(
-            op_url,
-            "music3.generate",
-            "music-minimax-music3",
-            {
-                "project_id": project,
-                "lyrics": lyrics,
-                "instructions": instructions,
-                "candidate_number": candidate_number,
-                "seed": seed,
-                "max_duration_seconds": max_duration_seconds,
-                "return_wav_base64": True,
-                **({"prefer_chengdu_bridge": True} if prefer_bridge else {}),
-            },
-            project_id=project,
-            timeout_seconds=900,
-        )
-        if forwarded.is_error:
-            return forwarded
-        sc = dict(forwarded.structured_content or {})
-        wav_b64 = sc.pop("audio_wav_base64", None)
-        if isinstance(wav_b64, str) and wav_b64.strip():
-            raw_wav = base64.b64decode(wav_b64)
-            validate_pcm_wav(raw_wav)
-            rec = _active_store().create(
-                project_id=project,
-                operation="music.generate",
-                filename=f"Demo_Candidate_{candidate_number}.wav",
-                media_type="audio/wav",
-                payload=raw_wav,
-            )
-            emitted = _emit_artifact_result(
-                project,
-                "music.generate",
-                [rec],
+        nonce, recovering = song_requests.DISPATCH.get() or (uuid.uuid4().hex, False)
+        key = handoff.scope(MUSIC_CALLER.get(), project, nonce)
+        handoff.directory()
+        sc = {}
+        if not recovering:
+            forwarded = _forward_music_operator(
+                op_url,
+                "music3.generate",
+                "music-minimax-music3",
                 {
+                    "project_id": project,
                     "lyrics": lyrics,
                     "instructions": instructions,
                     "candidate_number": candidate_number,
                     "seed": seed,
                     "max_duration_seconds": max_duration_seconds,
+                    **({"prefer_chengdu_bridge": True} if prefer_bridge else {}),
                 },
+                project_id=project,
+                request_id=nonce,
+                timeout_seconds=900,
             )
-            enriched = dict(emitted.structured_content or {})
-            enriched["deprecated_alias"] = True
-            enriched["canonical_tool"] = "music3.generate"
-            enriched["operator_app_id"] = "music-minimax-music3"
-            if sc.get("task_id"):
-                enriched["operator_task_id"] = sc["task_id"]
-            if sc.get("execution_route"):
-                enriched["execution_route"] = sc["execution_route"]
-            if sc.get("gpu_count") is not None:
-                enriched["gpu_count"] = sc["gpu_count"]
-            if "prefer_chengdu_bridge" in sc:
-                enriched["prefer_chengdu_bridge"] = sc["prefer_chengdu_bridge"]
-            return structured_result(enriched)
-        if wav_b64 is not None:
-            raise ExecutionError("invalid generation receipt")
-        return structured_result(sc)
+            if forwarded.is_error:
+                return forwarded
+            sc = dict(forwarded.structured_content or {})
+            if sc.get("status") in {"queued", "running"}:
+                return structured_result(sc)
+            if sc.get("status") != "succeeded":
+                raise ExecutionError("invalid generation receipt")
+        raw_wav, receipt = handoff.read_output(key, None if recovering else sc)
+        sc["task_id"] = receipt["task_id"]
+        validate_pcm_wav(raw_wav)
+        rec = _active_store().create_or_get_deterministic(
+            artifact_id="art_" + key[:32],
+            expected_sha256=receipt["audio_sha256"],
+            project_id=project,
+            operation="music.generate",
+            filename=f"Demo_Candidate_{candidate_number}.wav",
+            media_type="audio/wav",
+            payload=raw_wav,
+        )
+        emitted = _emit_artifact_result(
+            project,
+            "music.generate",
+            [rec],
+            {
+                "lyrics": lyrics,
+                "instructions": instructions,
+                "candidate_number": candidate_number,
+                "seed": seed,
+                "max_duration_seconds": max_duration_seconds,
+            },
+        )
+        enriched = dict(emitted.structured_content or {})
+        enriched["deprecated_alias"] = True
+        enriched["canonical_tool"] = "music3.generate"
+        enriched["operator_app_id"] = "music-minimax-music3"
+        if sc.get("task_id"):
+            enriched["operator_task_id"] = sc["task_id"]
+        if sc.get("execution_route"):
+            enriched["execution_route"] = sc["execution_route"]
+        if sc.get("gpu_count") is not None:
+            enriched["gpu_count"] = sc["gpu_count"]
+        if "prefer_chengdu_bridge" in sc:
+            enriched["prefer_chengdu_bridge"] = sc["prefer_chengdu_bridge"]
+        return structured_result(enriched)
     records = executor.generate(
         project_id=project_id,
         lyrics=lyrics,
@@ -1009,7 +1018,9 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
                  request_id: str | None = None, creation_spec: bool = False) -> types.CallToolResult:
     """Read a task, look up one's song request in a project, or inspect the local creation contract."""
     if creation_spec and not (task_id or project_id or request_id):
-        return structured_result(song_requests.capabilities(bool(os.getenv("MUSIC3_OPERATOR_MCP_URL", "").strip())))
+        return structured_result(song_requests.capabilities(
+            bool(os.getenv("MUSIC3_OPERATOR_MCP_URL", "").strip()) and handoff.ready()
+        ))
     if creation_spec or (task_id and (project_id or request_id)):
         raise ValueError("choose one status locator")
     if not task_id:
