@@ -253,11 +253,11 @@ class DashboardAndTasksTest(unittest.TestCase):
 
                 mcp_resp = client.get("/api/mcp/status", headers=auth_headers)
                 self.assertEqual(mcp_resp.status_code, 200)
-                self.assertEqual(len(mcp_resp.json()["tools"]), 30)
+                self.assertEqual(len(mcp_resp.json()["tools"]), 31)
                 self.assertIn("music.audio.bind", [t["name"] for t in mcp_resp.json()["tools"]])
                 dash_mcp_resp = client.get("/dashboard/api/mcp")
                 self.assertEqual(dash_mcp_resp.status_code, 200)
-                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 30)
+                self.assertEqual(len(dash_mcp_resp.json()["tools"]), 31)
                 self.assertIn("music.audio.bind", [t["name"] for t in dash_mcp_resp.json()["tools"]])
 
                 # 5. Audio preview & lossless chunk download

@@ -30,7 +30,7 @@ from .duet import DuetLine
 from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
 from .master_requests import master_once
-from . import song_requests
+from . import song_requests, budget
 from . import score_cover as _score_cover
 from .project_audio import ProjectAudioImporter
 from .results import artifact_result, structured_result
@@ -1111,6 +1111,14 @@ def _extract_tools_schema() -> list[dict[str, Any]]:
 from .production import register as register_production
 
 production_jobs = register_production(mcp, executor, _emit_artifact_result)
+
+@mcp.tool(name="music.budget")
+def music_budget(tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
+    """Estimate a music operation without reading media, submitting jobs or loading models."""
+    schemas = {item["name"]: item["inputSchema"] for item in TOOLS_SCHEMA}
+    value = budget.estimate(PUBLIC.get(tool, tool), arguments, schemas, permitted)
+    return structured_result(value).model_copy(update={"is_error": "error" in value})
+
 
 TOOLS_SCHEMA = _extract_tools_schema()
 MUSIC_TOOLS_SCHEMA = TOOLS_SCHEMA

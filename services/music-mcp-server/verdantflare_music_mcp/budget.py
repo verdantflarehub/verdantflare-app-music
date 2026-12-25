@@ -1,0 +1,131 @@
+"""Read-only music estimates. No executor, device or artifact access."""
+from datetime import datetime, timezone
+import math
+
+from jsonschema import Draft202012Validator
+
+from .artifacts import require_project_id
+from .duet import DuetLine, build_duet_plan
+
+
+LIMITS = frozenset(("budget_limit", "budget_unit", "price_ceiling", "budget_per_call",
+                    "total_budget", "points", "platform_points"))
+READS = {"music.workflow.preflight", "music.status", "music.result", "music.list",
+         "music.production_capabilities", "music.production_status", "music.conditioning_check"}
+FREE = READS | {"music.production_cancel", "music.rate_content", "music.register_score",
+                "music.audio.bind", "music.extend_resume", "music.duet.plan"}
+SOURCES = {
+    "music.generate": "music3", "music.redraw": "ace-step",
+    "music.transcribe_score": "sheetsage2", "music.stems.separate": "uvr5",
+    "music.voice.train": "rvc", "music.voice.convert": "rvc", "music.voice.prepare": "rvc",
+    "music.lyrics.align": "lyrics-aligner", "music.mix.master": "audio-mixer",
+    "music.duet.preview": "audio-mixer", "music.duet.instrumental": "ace-step",
+}
+
+
+def removed_field(args):
+    if not args:
+        return None
+    for key in args:
+        if key in LIMITS:
+            return key
+    config = args.get("config")
+    if isinstance(config, dict):
+        for key in config:
+            if key in LIMITS:
+                return "config." + key
+    return None
+
+
+def unsupported(field):
+    return {"error": {"code": "unsupported_parameter", "field": field,
+                      "message": "Update the client and use music.budget."}}
+
+
+def invalid(field):
+    return {"error": {"code": "invalid_argument", "field": "arguments." + field}}
+
+
+def estimate(tool, args, schemas, permitted):
+    if tool == "music.budget" or tool not in schemas:
+        return {"error": {"code": "tool_not_found"}}
+    field = removed_field(args)
+    if field:
+        return unsupported(field)
+    schema = schemas[tool]
+    required = list(schema.get("required", []))
+    if tool not in {"music.production_status", "music.production_cancel", "music.extend_resume"}:
+        required = [key for key in required if key != "request_id"]
+    for key in required:
+        if key not in args:
+            return invalid(key)
+    problem = next(Draft202012Validator(dict(schema, required=required, additionalProperties=False)).iter_errors(args), None)
+    if problem:
+        return invalid(str(next(iter(problem.path), "parameters")))
+    if args.get("project_id") is not None:
+        try:
+            project = require_project_id(args["project_id"])
+        except ValueError:
+            return invalid("project_id")
+        if not permitted(project, write=tool not in READS):
+            return {"error": {"code": "project_access_denied"}}
+    for key, value in args.items():
+        if isinstance(value, float) and not math.isfinite(value):
+            return invalid(key)
+        if key in required and isinstance(value, str) and not value.strip():
+            return invalid(key)
+    basis = {"count": 1}
+    for key, low, high in (("seed", 0, 2147483647), ("candidate_number", 1, 99),
+                           ("revision_number", 1, 99), ("epochs", 10, 1000),
+                           ("batch_size", 1, 16), ("edit_strength", 0, 1)):
+        if key in args and not low <= args[key] <= high:
+            return invalid(key)
+    if tool == "music.workflow.preflight":
+        from .executor import workflow_spec
+        try:
+            workflow_spec(args["workflow"], args.get("voice_source"), args.get("voice_model_id"))
+        except ValueError:
+            return invalid("workflow")
+        basis["workflow"] = args["workflow"]
+    if tool == "music.duet.plan":
+        try:
+            plan = build_duet_plan([DuetLine.model_validate(x) for x in args["lines"]],
+                                   bpm=args["bpm"], style=args["style"], candidate_number=args["candidate_number"])
+        except ValueError:
+            return invalid("lines")
+        basis.update(duration_seconds=plan["duration_seconds"], segment_count=len(args["lines"]))
+    if tool in {"music.generate", "music.cover_from_score"}:
+        duration = args.get("max_duration_seconds", schema["properties"]["max_duration_seconds"]["default"])
+        if duration <= 0 or (tool == "music.generate" and not 1 <= duration <= 300):
+            return invalid("max_duration_seconds")
+        basis.update(max_duration_seconds=duration, version_count=1)
+    if tool == "music.redraw":
+        start, end = args["start_seconds"], args["end_seconds"]
+        if not 0 <= start < end or end - start > 60:
+            return invalid("end_seconds")
+        fade = args.get("crossfade_seconds", 1)
+        if not 0.05 <= fade <= 3 or 2 * fade > end - start:
+            return invalid("crossfade_seconds")
+        if args.get("preservation_mode", "balanced") not in {"conservative", "balanced", "aggressive"}:
+            return invalid("preservation_mode")
+        basis.update(duration_seconds=end - start, segment_count=1, version_count=1)
+    if tool == "music.voice.train":
+        from .executor import require_model_id
+        try:
+            require_model_id(args["model_id"])
+        except ValueError:
+            return invalid("model_id")
+        basis.update(epochs=args.get("epochs", 200), batch_size=args.get("batch_size", 4))
+    if tool == "music.voice.prepare" and len(args["audio_asset_ids"]) > 20:
+        return invalid("audio_asset_ids")
+    if tool == "music.duet.vocal" and args["voice"] not in ("female", "male"):
+        return invalid("voice")
+    if "audio_asset_ids" in args:
+        if not args["audio_asset_ids"] or not all(x.strip() for x in args["audio_asset_ids"]):
+            return invalid("audio_asset_ids")
+        basis["input_count"] = len(args["audio_asset_ids"])
+    free = tool in FREE
+    return dict(tool=tool, estimated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                basis=basis, status="free" if free else "unknown", points=None,
+                items=[] if free else [dict(source=SOURCES.get(tool), unit=None, amount=None)],
+                reason=None if free else "metering_unavailable")

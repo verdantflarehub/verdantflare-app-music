@@ -73,6 +73,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(
             {tool.name for tool in tools},
             {
+                "music.budget",
                 "music.audio.bind",
                 "music.production_capabilities",
                 "music.production_status",
@@ -109,6 +110,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(
             properties,
             {
+                "music.budget": {"tool", "arguments"},
                 "music.audio.bind": {"project_id", "filename", "expected_sha256", "source", "artifact_id"},
                 "music.production_capabilities": set(),
                 "music.production_status": {"project_id", "request_id"},

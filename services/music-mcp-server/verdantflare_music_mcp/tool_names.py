@@ -7,6 +7,9 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from .budget import removed_field, unsupported
+from .results import structured_result
+
 LEGACY_NAMES = (
     "duet.instrumental", "duet.plan", "duet.preview", "duet.vocal",
     "lyrics.align", "mix.master", "mix.render", "stems.separate",
@@ -37,6 +40,9 @@ class MusicServer(MCPServer):
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
         # Resolve exactly once, before validation. Never retry on a handler error.
+        field = removed_field(arguments)
+        if field:
+            return structured_result(unsupported(field)).model_copy(update={"is_error": True})
         operation = EXECUTOR.get(name, name)
         if operation in PUBLIC or operation == AUDIO_IMPORT:
             _log.info("music_call requested=%s canonical=%s operation=%s",

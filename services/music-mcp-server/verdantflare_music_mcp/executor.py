@@ -62,6 +62,42 @@ VOICE_SEGMENT_PATTERN = re.compile(r"\d{2}-\d{3}\.wav")
 LRC_LINE_PATTERN = re.compile(r"^\[(\d{1,3}):(\d{2})\.(\d{3})\](.+)$")
 
 
+def workflow_spec(workflow, voice_source, voice_model_id):
+    base_requirements = {
+        "generate": ("music3",),
+        "full_song": ("music3", "lyrics_aligner", "mixer"),
+        "cover": ("uvr5", "rvc", "lyrics_aligner", "mixer"),
+        "voice_training": ("rvc",),
+        "redraw": ("music_editor",),
+        "duet_generate": ("music_editor",),
+    }
+    if workflow not in base_requirements:
+        raise ValueError("workflow must be generate, full_song, cover, voice_training, redraw, or duet_generate")
+
+    voice_sources = {"generated_voice", "approved_model", "authorized_recordings"}
+    if voice_source is not None and voice_source not in voice_sources:
+        raise ValueError(
+            "voice_source must be generated_voice, approved_model, or authorized_recordings"
+        )
+    if workflow in {"full_song", "cover"} and voice_source is None:
+        raise ValueError("voice_source is required for full_song and cover preflight")
+    if workflow == "generate" and voice_source not in {None, "generated_voice"}:
+        raise ValueError("generate preflight only supports generated_voice")
+    if workflow == "cover" and voice_source == "generated_voice":
+        raise ValueError("cover preflight cannot use generated_voice")
+    if workflow == "voice_training" and voice_source != "authorized_recordings":
+        raise ValueError("voice_training preflight requires authorized_recordings")
+    if workflow in {"redraw", "duet_generate"} and voice_source is not None:
+        raise ValueError(f"{workflow} preflight does not accept voice_source")
+
+    model_id = require_model_id(voice_model_id) if voice_model_id else None
+    if voice_source == "approved_model" and model_id is None:
+        raise ValueError("voice_model_id is required when voice_source is approved_model")
+    if voice_source != "approved_model" and model_id is not None:
+        raise ValueError("voice_model_id is only valid when voice_source is approved_model")
+    return base_requirements, model_id
+
+
 def require_model_id(model_id: str) -> str:
     value = model_id.strip()
     if not MODEL_ID_PATTERN.fullmatch(value):
@@ -885,39 +921,7 @@ class MusicExecutor:
         require_local_redraw: bool = False,
         require_score_cover: bool = False,
     ) -> dict[str, object]:
-        base_requirements = {
-            "generate": ("music3",),
-            "full_song": ("music3", "lyrics_aligner", "mixer"),
-            "cover": ("uvr5", "rvc", "lyrics_aligner", "mixer"),
-            "voice_training": ("rvc",),
-            "redraw": ("music_editor",),
-            "duet_generate": ("music_editor",),
-        }
-        if workflow not in base_requirements:
-            raise ValueError("workflow must be generate, full_song, cover, voice_training, redraw, or duet_generate")
-
-        voice_sources = {"generated_voice", "approved_model", "authorized_recordings"}
-        if voice_source is not None and voice_source not in voice_sources:
-            raise ValueError(
-                "voice_source must be generated_voice, approved_model, or authorized_recordings"
-            )
-        if workflow in {"full_song", "cover"} and voice_source is None:
-            raise ValueError("voice_source is required for full_song and cover preflight")
-        if workflow == "generate" and voice_source not in {None, "generated_voice"}:
-            raise ValueError("generate preflight only supports generated_voice")
-        if workflow == "cover" and voice_source == "generated_voice":
-            raise ValueError("cover preflight cannot use generated_voice")
-        if workflow == "voice_training" and voice_source != "authorized_recordings":
-            raise ValueError("voice_training preflight requires authorized_recordings")
-        if workflow in {"redraw", "duet_generate"} and voice_source is not None:
-            raise ValueError(f"{workflow} preflight does not accept voice_source")
-
-        model_id = require_model_id(voice_model_id) if voice_model_id else None
-        if voice_source == "approved_model" and model_id is None:
-            raise ValueError("voice_model_id is required when voice_source is approved_model")
-        if voice_source != "approved_model" and model_id is not None:
-            raise ValueError("voice_model_id is only valid when voice_source is approved_model")
-
+        base_requirements, model_id = workflow_spec(workflow, voice_source, voice_model_id)
         service_urls = {
             "music3": self.service_urls.music3,
             "uvr5": self.service_urls.uvr5,

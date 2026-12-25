@@ -14,7 +14,7 @@ class MusicNamesTest(unittest.IsolatedAsyncioTestCase):
         registered = {t["name"]: t["inputSchema"] for t in TOOLS_SCHEMA}
         self.assertEqual(visible, registered)
         self.assertEqual(len(tools), len(TOOLS_SCHEMA))
-        self.assertEqual(len(visible), 30)
+        self.assertEqual(len(visible), 31)
         self.assertEqual(set(visible["music.audio.bind"]["required"]),
                          {"project_id", "filename", "expected_sha256", "source", "artifact_id"})
         self.assertNotIn("source_url", visible["music.audio.bind"]["properties"])
