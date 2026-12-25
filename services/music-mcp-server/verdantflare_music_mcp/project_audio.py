@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -309,6 +310,15 @@ class ProjectAudioImporter:
         url = _require_base_url("MUSIC_ARTIFACT_URL", "Artifact")
         tok = _require_token("MUSIC_ARTIFACT_TOKEN", "Artifact")
         return _PeerHTTPClient(url, tok, ca_file=self._get_ca_file(), service_label="Artifact"), True
+
+    @contextmanager
+    def delivery_client(self):
+        url = _require_base_url("MUSIC_ARTIFACT_URL", "Artifact")
+        token = _require_token("MUSIC_ARTIFACT_TOKEN", "Artifact")
+        with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + token},
+                          verify=ssl.create_default_context(cafile=self._get_ca_file()),
+                          trust_env=False, follow_redirects=False, timeout=60) as client:
+            yield client
 
     def _speech(self) -> tuple[_PeerHTTPClient, bool]:
         if self._speech_client is not None:

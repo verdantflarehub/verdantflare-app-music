@@ -34,7 +34,8 @@ BACKEND_OPERATIONS = {
 
 
 class ProductionJobs:
-    def __init__(self, executor, emit):
+    def __init__(self, executor, emit, delivery=None):
+        self.delivery = delivery
         self.executor = executor
         self.store = executor.store
         self.emit = emit
@@ -103,7 +104,11 @@ class ProductionJobs:
                 if k not in {"epoch", "fingerprint", "config"}
             }
             out["artifacts"] = visible_artifacts
-            return out
+        if self.delivery:
+            projected = self.delivery(out)
+            if projected:
+                return projected
+        return out
 
     def submit(self, project_id, request_id, operation, config, asset_ids):
         path = self._path(project_id, request_id, write=True)
@@ -257,13 +262,18 @@ class ProductionJobs:
                         # Keep published identities recoverable even if the process stops mid-publication.
                         job["artifacts"] = [r.model_dump() for r in records]
                         self._save(path, job)
-                    self.emit(
+                    emitted = self.emit(
                         job["project_id"],
                         job["operation"],
                         records,
                         {"request_id": job["request_id"], "config": job["config"]},
                     )
                     job["state"] = "completed"
+                    if self.delivery and emitted is not None:
+                        result = emitted.structured_content or {}
+                        if result.get("task_id"):
+                            job["task_id"] = result["task_id"]
+                            job["state"] = result["status"]
                     self._save(path, job)
             except Exception as error:
                 with self.lock:
@@ -278,8 +288,8 @@ class ProductionJobs:
                     self._save(path, current)
 
 
-def register(mcp, executor, emit):
-    jobs = ProductionJobs(executor, emit)
+def register(mcp, executor, emit, delivery=None):
+    jobs = ProductionJobs(executor, emit, delivery)
 
     @mcp.tool(name="music.production_capabilities")
     def production_capabilities():

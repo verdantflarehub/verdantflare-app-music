@@ -20,14 +20,15 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
-from .access import CURRENT, Access, permitted
+from .access import CURRENT, Access, permitted, standalone
+from .track_delivery import TrackDelivery, approved_track
 from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
 from .review_rules import MUSIC_REVIEW_RULES
 from .artifacts import ArtifactError, ArtifactNotFound, ArtifactRecord, ArtifactStore, require_project_id
 from .content_rating import ContentRatingError, ContentRatingStore, include_nsfw_from_headers
 from .dashboard import MusicDashboard
 from .duet import DuetLine
-from .executor import MusicExecutor, ServiceURLs, validate_pcm_wav
+from .executor import ExecutionError, MusicExecutor, ServiceURLs, validate_pcm_wav
 from .registry import EtcdRegistry
 from .master_requests import master_once
 from . import song_requests, budget
@@ -175,6 +176,37 @@ def _forward_music_operator(
     return structured_result(res)
 
 
+def _delivery_caller():
+    access = CURRENT.get()
+    if access is None and standalone():
+        return None
+    if access is None or not access.user or not access.organization:
+        raise ArtifactError("verified Music identity required")
+    return {"organization_id": access.organization, "user_id": access.user}
+
+
+def _delivery_task(task, *, recover=False):
+    caller = _delivery_caller()
+    if caller is None:
+        return task
+    project, task_id = task["project_id"], task["task_id"]
+    tracks = TrackDelivery(_active_store())
+    visible = {a["artifact_id"] for a in task.get("artifacts", [])}
+    status, receipts = tracks.snapshot(caller, project, task_id, visible)
+    if recover and status == "archiving" and permitted(project, write=True):
+        try:
+            with project_audio_importer.delivery_client() as client:
+                tracks.resume(caller, project, task_id, client)
+        except (ArtifactError, ExecutionError, OSError):
+            # Keep the original locator pollable even after a lost PUT/commit.
+            pass
+        status, receipts = tracks.snapshot(caller, project, task_id, visible)
+    # Historical execution state survives even when no central receipt exists.
+    execution = task.get("status", "completed") if status == "unavailable" else status
+    return {**task, "artifacts": receipts, "status": execution, "delivery_status": status,
+            "artifact_id": receipts[0]["artifact_id"] if receipts else None}
+
+
 def _emit_artifact_result(
     project_id: str,
     operation: str,
@@ -182,16 +214,16 @@ def _emit_artifact_result(
     params: dict[str, Any] | None = None,
 ) -> types.CallToolResult:
     active_s = _active_store()
-    try:
-        active_task_store = _active_tasks()
-        active_task_store.record_operation(
-            project_id=project_id,
-            operation=operation,
-            records=records,
-            params=params,
-        )
-    except Exception:
-        pass
+    caller = _delivery_caller()
+    task = _active_tasks().record_operation(
+        project_id=project_id, operation=operation, records=records, params=params,
+    )
+    if caller and any(approved_track(r) for r in records):
+        TrackDelivery(active_s).stage(caller, project_id, task["task_id"], records)
+        issued = _delivery_task(task, recover=True)
+        return structured_result({k: issued[k] for k in (
+            "project_id", "operation", "task_id", "status", "artifact_id", "artifacts"
+        )})
     return artifact_result(active_s, project_id, operation, records)
 
 
@@ -711,6 +743,13 @@ def music_cover_from_score(
         max_duration_seconds=max_duration_seconds,
         seed=seed,
     )
+    if _delivery_caller() and result.get("candidate_asset"):
+        candidate = result["candidate_asset"]
+        record = _active_store().get(candidate["artifact_id"], project_id)
+        if record.operation != "music.cover_from_score" or record.sha256 != candidate["sha256"]:
+            raise ArtifactError("invalid cover output")
+        delivered = _emit_artifact_result(project_id, record.operation, [record]).structured_content
+        result = {**result, **delivered, "candidate_asset": next(iter(delivered["artifacts"]), None)}
     return structured_result(result)
 
 
@@ -1017,8 +1056,10 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
             item = _active_tasks().get_task(data["task_id"], include_nsfw=False)
             if item.get("project_id") != project_id or item.get("operation") != "music.generate":
                 raise TaskNotFound("song unavailable")
+            data["status"] = _delivery_task(item, recover=True)["status"]
         return structured_result(data)
     task = _active_tasks().get_task(task_id, include_nsfw=False)
+    task = _delivery_task(task, recover=True)
     arts = task.get("artifacts", [])
     return structured_result(
         {
@@ -1026,6 +1067,7 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
             "project_id": task.get("project_id"),
             "operation": task.get("operation"),
             "status": task.get("status", "completed"),
+            "delivery_status": task.get("delivery_status"),
             "created_at": task.get("created_at"),
             "updated_at": task.get("updated_at"),
             "duration_seconds": task.get("duration_seconds"),
@@ -1037,8 +1079,9 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
 
 @mcp.tool(name="music.result")
 def music_result(task_id: str) -> types.CallToolResult:
-    """Retrieve generated music artifacts, LRC lyrics, and download paths for a completed task (NSFW items are excluded)."""
+    """Retrieve generated music artifact IDs and LRC lyrics for a completed task (NSFW items are excluded)."""
     task = _active_tasks().get_task(task_id, include_nsfw=False)
+    task = _delivery_task(task, recover=True)
     arts = task.get("artifacts", [])
     return structured_result(
         {
@@ -1046,6 +1089,7 @@ def music_result(task_id: str) -> types.CallToolResult:
             "project_id": task.get("project_id"),
             "operation": task.get("operation"),
             "status": task.get("status", "completed"),
+            "delivery_status": task.get("delivery_status"),
             "duration_seconds": task.get("duration_seconds"),
             "lyrics_lrc": task.get("lyrics_lrc"),
             "artifact_id": arts[0]["artifact_id"] if arts else None,
@@ -1073,7 +1117,7 @@ def music_list(
     )
     return structured_result(
         {
-            "tasks": records,
+            "tasks": [_delivery_task(t) for t in records],
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -1110,7 +1154,23 @@ def _extract_tools_schema() -> list[dict[str, Any]]:
 
 from .production import register as register_production
 
-production_jobs = register_production(mcp, executor, _emit_artifact_result)
+def _production_delivery(job):
+    if not _delivery_caller():
+        return None
+    out = {k: job[k] for k in ("request_id", "project_id", "operation", "state", "task_id") if k in job}
+    out["artifacts"] = []
+    if job.get("task_id") and job["state"] in {"archiving", "completed"}:
+        task = _active_tasks().get_task(job["task_id"], include_nsfw=False)
+        if task["project_id"] != job["project_id"]:
+            raise TaskNotFound(job["task_id"])
+        result = _delivery_task(task, recover=True)
+        out.update(state=result["delivery_status"], artifacts=result["artifacts"])
+    elif job["state"] == "completed":
+        out["state"] = "unavailable"
+    return out
+
+
+production_jobs = register_production(mcp, executor, _emit_artifact_result, _production_delivery)
 
 @mcp.tool(name="music.budget")
 def music_budget(tool: str, arguments: dict[str, Any]) -> types.CallToolResult:

@@ -391,7 +391,11 @@ class TestMusicMcpAndHttpContentRating(unittest.TestCase):
 
         # Mixed task remains visible, but only returns the non-NSFW instrumental artifact
         res = json.loads(server_mod.music_result(mixed_task["task_id"]).content[0].text)
-        self.assertEqual([a["artifact_id"] for a in res["artifacts"]], [inst_art.artifact_id])
+        local = self.tasks.get_task(mixed_task["task_id"], include_nsfw=False)
+        self.assertEqual([a["artifact_id"] for a in local["artifacts"]], [inst_art.artifact_id])
+        # Historical tasks without a Station receipt cannot expose native IDs.
+        self.assertEqual(res["delivery_status"], "unavailable")
+        self.assertEqual(res["artifacts"], [])
 
         # Once the remaining artifact is also rated nsfw, the entire task returns NOT_FOUND
         server_mod.music_rate_content(

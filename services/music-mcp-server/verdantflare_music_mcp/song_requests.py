@@ -73,12 +73,11 @@ def receipt(store, caller, project, request, *, params=None, generate=None):
             if reply.is_error and result.get("error_code") == "APP_STOPPED":
                 state = "failed"
             elif not reply.is_error and result.get("project_id") == project and result.get("operation") == "music.generate":
-                [item] = result["artifacts"]
-                version = item["artifact_id"]
-                record, _ = store.read(version, project)
-                if record.sha256 == item["sha256"] and record.operation == "music.generate":
-                    task_id = "task_" + hashlib.sha256(version.encode()).hexdigest()[:12]
-                    state = "completed"
+                if result.get("task_id") and result.get("status") in {"archiving", "completed"}:
+                    state, task_id = result["status"], result["task_id"]
+                else:
+                    state, task_id = _standalone_result(store, project, result)
+
         except Exception:
             # Transport failure / missing output is not proof that the operator did not run.
             state = "unknown"
@@ -92,3 +91,12 @@ def receipt(store, caller, project, request, *, params=None, generate=None):
         status = "unknown"
     return {"project_id": project, "request_id": request, "operation": "music.generate",
             "status": status, "task_id": task}
+
+
+def _standalone_result(store, project, result):
+    [item] = result["artifacts"]
+    version = item["artifact_id"]
+    record, _ = store.read(version, project)
+    if record.sha256 == item["sha256"] and record.operation == "music.generate":
+        return "completed", "task_" + hashlib.sha256(version.encode()).hexdigest()[:12]
+    return "unknown", None
