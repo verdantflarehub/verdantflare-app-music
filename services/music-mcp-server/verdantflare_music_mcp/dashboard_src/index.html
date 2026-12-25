@@ -23,8 +23,8 @@
     <header id="appHeader" class="media-head">
       <div class="media-brand"><strong title="Music MCP · v0.13.0">Music MCP</strong><small>音乐生成与编辑</small></div>
       <nav id="appTabs" class="media-tabs" aria-label="Music MCP 一级导航">
-        <a class="app-tab media-tab active" data-tab="tasks" href="#tasks" aria-current="page">作品 <span class="work-count" id="tabTaskCount" hidden></span></a>
-        <a class="app-tab media-tab" data-tab="models" href="#models">模型 <span id="tabModelCount"></span></a>
+        <a class="app-tab media-tab active" data-tab="tasks" href="#tasks" aria-current="page">我的作品 <span class="work-count" id="tabTaskCount">&mdash;</span></a>
+        <a class="app-tab media-tab" data-tab="models" href="#models">模型 <span id="tabModelCount" class="work-count">&mdash;</span></a>
         <a class="app-tab media-tab" data-tab="mcp" href="#mcp">MCP <span id="tabMcpCount"></span></a>
       </nav>
     </header>
@@ -75,16 +75,6 @@
          1. 任务页 (#tasks，默认应用首页)
          ================================================================== -->
     <section id="sectionTasks">
-      <div class="task-actions">
-        <div class="sync-meta">
-          <span id="syncText" class="tabular-nums">刚刚同步 · 自动刷新已就绪</span>
-          <button type="button" id="refreshBtn" aria-label="刷新任务">↻ 刷新</button>
-          <details class="duration-note">
-            <summary class="tabular-nums" id="avgDurationSummary">平均时长 --m --s ⓘ</summary>
-            <p>按当前筛选范围统计已完成音乐任务的平均音频时长与持久化产物。</p>
-          </details>
-        </div>
-      </div>
 
       <div class="toolbar">
         <label class="search-wrap">
@@ -104,10 +94,24 @@
           <button type="button" class="active" data-view-mode="gallery">画廊</button>
           <button type="button" data-view-mode="table">列表</button>
         </div>
-        <button type="button" class="media-new" id="newMusic">＋ 创建音乐</button>
+        <div class="works-actions">
+          <button type="button" id="refreshBtn" aria-label="刷新任务">↻ 刷新</button>
+          <button type="button" class="media-new" id="newMusic">＋ 创建音乐</button>
+        </div>
       </div>
 
-      <div class="statuses status-pills" id="statusPills"></div>
+      <div class="works-summary">
+        <div class="statuses status-pills" id="statusPills"></div>
+        <div class="task-actions">
+          <div class="sync-meta">
+            <span id="syncText" class="tabular-nums">刚刚同步 · 自动刷新已就绪</span>
+            <details class="duration-note">
+              <summary class="tabular-nums" id="avgDurationSummary">平均时长 --m --s ⓘ</summary>
+              <p>按当前筛选范围统计已完成音乐任务的平均音频时长与持久化产物。</p>
+            </details>
+          </div>
+        </div>
+      </div>
       <div class="gallery" id="taskGallery" data-roving-grid="true"></div>
       <div class="table-wrap" id="taskTable" hidden></div>
       <div class="pagination tabular-nums" id="taskCountFoot"></div>

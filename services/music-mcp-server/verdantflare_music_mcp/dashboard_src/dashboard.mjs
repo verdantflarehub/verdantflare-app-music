@@ -625,8 +625,6 @@ function renderTaskSection() {
 
   const filtered = base.filter((t) => currentStatus === "全部" || t.status === currentStatus);
 
-  if ($("#tabTaskCount")) $("#tabTaskCount").textContent = String(tasks.length);
-  if ($("#syncText")) $("#syncText").textContent = `刚刚同步 · 共 ${tasks.length} 项持久化任务`;
 
   const withDur = filtered.filter((t) => t.durationSeconds > 0);
   if ($("#avgDurationSummary")) {
@@ -1412,9 +1410,12 @@ function syncRoute(nextRoute, notifyHost = true) {
   });
 
   if ($("#crumbCurrentView")) {
-    $("#crumbCurrentView").textContent = tab === "models" ? "模型" : tab === "mcp" ? "MCP" : "任务";
+    $("#crumbCurrentView").textContent = tab === "models" ? "模型" : tab === "mcp" ? "MCP" : tab === "studio" ? "创建音乐" : "我的作品";
   }
 
+  if (tab === "studio" && !$("#sectionTasks").hidden) {
+    savedTasksScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+  }
   $("#sectionTasks").hidden = tab !== "tasks";
   $("#sectionModels").hidden = tab !== "models";
   $("#sectionMcp").hidden = tab !== "mcp";
@@ -1449,8 +1450,8 @@ async function refreshDashboardData(silent = false) {
     }
     if (Array.isArray(dashData?.tasks)) {
       tasks = dashData.tasks.map(normalizeTask);
-      $("#tabTaskCount").hidden = false;
       $("#tabTaskCount").textContent = String(tasks.length);
+      if ($("#syncText")) $("#syncText").textContent = `刚刚同步 · 共 ${tasks.length} 项持久化任务`;
       updateProjectFilterOptions();
     }
     if (Array.isArray(catalogData?.models)) {
