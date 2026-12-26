@@ -8,10 +8,11 @@ import json
 import os
 import threading
 import time
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
 from mcp import types
+from pydantic import Field
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -21,7 +22,7 @@ from starlette.routing import Mount, Route
 
 from . import __version__
 from .access import CURRENT, Access, budget_permitted, permitted, standalone
-from .track_bindings import TrackBindings, operator_arguments
+from .track_bindings import FIXED, TrackBindings, operator_arguments
 from .track_delivery import TrackDelivery, approved_track
 from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
 from .review_rules import MUSIC_REVIEW_RULES
@@ -291,7 +292,7 @@ mcp.resolve_audio = _native_track
 
 @mcp.tool(name="music.audio.bind")
 def bind_audio(project_id: str, filename: str, expected_sha256: str,
-               source: dict[str, Any], artifact_id: str) -> types.CallToolResult:
+               source: dict[str, Any], artifact_id: Annotated[str, Field(pattern=f"^{FIXED.pattern}$")]) -> types.CallToolResult:
     """Bind a fixed Station WAV from project_file (revision_id, optional file_id)
     or speech_output (task_id, output_name). Pass the same vfa1_ ID to audio tools.
     """
