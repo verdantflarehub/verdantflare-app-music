@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 env:
   SERVICE: music-uvr5-control
-  VERSION: 0.2.2
+  VERSION: 0.2.3
 
 jobs:
   build:
