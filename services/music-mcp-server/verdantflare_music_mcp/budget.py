@@ -71,7 +71,14 @@ def estimate(tool, args, schemas, permitted):
             project = require_project_id(args["project_id"])
         except ValueError:
             return invalid("project_id")
-        if not permitted(project, write=tool not in READS):
+        from .executor import ExecutionError
+        try:
+            allowed = permitted(project, write=tool not in READS)
+        except ExecutionError as exc:
+            if str(exc) == "Project rejected request (HTTP 409)":
+                return {"error": {"code": "project_not_ready"}}
+            return {"error": {"code": "project_unavailable"}}
+        if not allowed:
             return {"error": {"code": "project_access_denied"}}
     for key, value in args.items():
         if isinstance(value, float) and not math.isfinite(value):

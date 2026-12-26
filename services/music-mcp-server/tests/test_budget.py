@@ -53,6 +53,8 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.path, "/internal/v1/project/open")
                 return httpx.Response(403)
             self.assertEqual(request.url.path, path)
+            if mode == "no_head":
+                return httpx.Response(409)
             if mode == "missing":
                 return httpx.Response(404)
             if mode == "forbidden":
@@ -97,9 +99,12 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
                 for mode in ("write", "wrong", "id", "type", "items", "points", "duplicate"):
                     with self.subTest(mode=mode), self.assertRaises(ExecutionError):
                         actor.check_budget("p", True)
+                for mode, expected in (("no_head", "project_not_ready"), ("wrong", "project_unavailable")):
+                    result = await self.query("music.generate", **args)
+                    self.assertEqual(result, {"error": {"code": expected}})
                 mode = "execution"
                 self.assertFalse(actor.check("p", True))
-                self.assertEqual(len(seen), 12)
+                self.assertEqual(len(seen), 14)
         finally:
             CURRENT.reset(token)
 
