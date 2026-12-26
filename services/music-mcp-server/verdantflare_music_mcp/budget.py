@@ -1,5 +1,6 @@
 """Read-only music estimates. No executor, device or artifact access."""
 from datetime import datetime, timezone
+import json
 import math
 
 from jsonschema import Draft202012Validator
@@ -19,7 +20,10 @@ SOURCES = {
     "music.transcribe_score": "sheetsage2", "music.stems.separate": "uvr5",
     "music.voice.train": "rvc", "music.voice.convert": "rvc", "music.voice.prepare": "rvc",
     "music.lyrics.align": "lyrics-aligner", "music.mix.master": "audio-mixer",
-    "music.duet.preview": "audio-mixer", "music.duet.instrumental": "ace-step",
+    "music.duet.preview": "music-mcp", "music.duet.instrumental": "ace-step",
+    "music.duet.vocal": "ace-step", "music.cover_from_score": "yue2",
+    "music.voice.tune": "audio-mixer", "music.voice.process": "audio-mixer",
+    "music.instrument_render": "audio-mixer", "music.mix.render": "audio-mixer",
 }
 
 
@@ -109,15 +113,45 @@ def estimate(tool, args, schemas, permitted):
         if args.get("preservation_mode", "balanced") not in {"conservative", "balanced", "aggressive"}:
             return invalid("preservation_mode")
         basis.update(duration_seconds=end - start, segment_count=1, version_count=1)
-    if tool == "music.voice.train":
+    if tool in {"music.voice.train", "music.voice.convert", "music.voice.prepare"}:
+        basis["action"] = tool.rsplit(".", 1)[1]
+    if tool in {"music.voice.train", "music.voice.convert"}:
         from .executor import require_model_id
         try:
             require_model_id(args["model_id"])
         except ValueError:
             return invalid("model_id")
+    if tool == "music.voice.train":
         basis.update(epochs=args.get("epochs", 200), batch_size=args.get("batch_size", 4))
-    if tool == "music.voice.prepare" and len(args["audio_asset_ids"]) > 20:
+    if tool == "music.voice.convert":
+        for key, low, high in (("pitch_shift", -24, 24), ("index_rate", 0, 1), ("filter_radius", 0, 7),
+                               ("rms_mix_rate", 0, 1), ("protect", 0, 0.5)):
+            if key in args and not low <= args[key] <= high:
+                return invalid(key)
+        if args.get("f0_method", "rmvpe") not in {"rmvpe", "harvest", "pm", "crepe"}:
+            return invalid("f0_method")
+    if tool == "music.voice.prepare":
+        ids = args["audio_asset_ids"]
+        if len(ids) > 20 or len(set(ids)) != len(ids):
+            return invalid("audio_asset_ids")
+    if tool == "music.mix.render" and len(args["audio_asset_ids"]) > 16:
         return invalid("audio_asset_ids")
+    if "config" in args:
+        try:
+            if len(json.dumps(args["config"], allow_nan=False)) > 512000:
+                return invalid("config")
+        except (TypeError, ValueError, RecursionError):
+            return invalid("config")
+    if tool in {"music.voice.train", "music.voice.convert", "music.stems.separate", "music.duet.vocal",
+                "music.voice.tune", "music.voice.process", "music.instrument_render"}:
+        basis["input_count"] = sum(bool(args.get(key)) for key in
+                                   ("audio_asset_id", "instrumental_asset_id", "carrier_asset_id"))
+    if tool == "music.duet.preview":
+        if args["female_asset_id"] == args["instrumental_asset_id"]:
+            return invalid("female_asset_id")
+        if args["male_asset_id"] in {args["instrumental_asset_id"], args["female_asset_id"]}:
+            return invalid("male_asset_id")
+        basis["input_count"] = 3
     if tool == "music.duet.vocal" and args["voice"] not in ("female", "male"):
         return invalid("voice")
     if "audio_asset_ids" in args:

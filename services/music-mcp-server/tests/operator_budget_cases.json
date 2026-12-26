@@ -1,0 +1,181 @@
+[
+  {
+    "mcp": "music.generate",
+    "tool": "music3.generate",
+    "source": "music3",
+    "args": {
+      "project_id": "p",
+      "lyrics": "private",
+      "instructions": "private",
+      "candidate_number": 9
+    },
+    "operator_args": {
+      "project_id": "p",
+      "lyrics": "private",
+      "instructions": "private",
+      "candidate_number": 9
+    },
+    "basis": {
+      "count": 1,
+      "max_duration_seconds": 200,
+      "version_count": 1
+    }
+  },
+  {
+    "mcp": "music.cover_from_score",
+    "tool": "yue2.generate",
+    "source": "yue2",
+    "args": {
+      "project_id": "p",
+      "lyrics": "private",
+      "instructions": "private",
+      "score_asset_id": "vfa1_01990000-0000-7000-8000-000000000001"
+    },
+    "operator_args": {
+      "project_id": "p",
+      "lyrics": "private",
+      "instructions": "private",
+      "score_asset_id": "vfa1_01990000-0000-7000-8000-000000000001"
+    },
+    "basis": {
+      "count": 1,
+      "max_duration_seconds": 60,
+      "version_count": 1
+    }
+  },
+  {
+    "mcp": "music.redraw",
+    "tool": "acestep.generate",
+    "source": "ace-step",
+    "args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "instructions": "private",
+      "start_seconds": 4,
+      "end_seconds": 14,
+      "revision_number": 5
+    },
+    "operator_args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "instructions": "private",
+      "start_seconds": 4,
+      "end_seconds": 14,
+      "mode": "repaint"
+    },
+    "basis": {
+      "count": 1,
+      "duration_seconds": 10,
+      "segment_count": 1,
+      "version_count": 1
+    }
+  },
+  {
+    "mcp": "music.duet.vocal",
+    "tool": "acestep.generate",
+    "source": "ace-step",
+    "args": {
+      "project_id": "p",
+      "plan_asset_id": "private",
+      "instrumental_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "voice": "female"
+    },
+    "operator_args": {
+      "project_id": "p",
+      "plan_asset_id": "private",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "instructions": "duet_vocal:female",
+      "mode": "duet_vocal"
+    },
+    "basis": {
+      "count": 1,
+      "input_count": 1
+    }
+  },
+  {
+    "mcp": "music.stems.separate",
+    "tool": "uvr5.separate",
+    "source": "uvr5",
+    "args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001"
+    },
+    "operator_args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001"
+    },
+    "basis": {
+      "count": 1,
+      "input_count": 1
+    }
+  },
+  {
+    "mcp": "music.voice.train",
+    "tool": "rvc.convert",
+    "source": "rvc",
+    "args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "model_id": "private"
+    },
+    "operator_args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "model_id": "private",
+      "action": "train"
+    },
+    "basis": {
+      "count": 1,
+      "action": "train",
+      "input_count": 1,
+      "epochs": 200,
+      "batch_size": 4
+    }
+  },
+  {
+    "mcp": "music.voice.convert",
+    "tool": "rvc.convert",
+    "source": "rvc",
+    "args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "model_id": "private"
+    },
+    "operator_args": {
+      "project_id": "p",
+      "audio_asset_id": "vfa1_01990000-0000-7000-8000-000000000001",
+      "model_id": "private",
+      "action": "convert"
+    },
+    "basis": {
+      "count": 1,
+      "action": "convert",
+      "input_count": 1
+    }
+  },
+  {
+    "mcp": "music.voice.prepare",
+    "tool": "rvc.convert",
+    "source": "rvc",
+    "args": {
+      "project_id": "p",
+      "audio_asset_ids": [
+        "vfa1_01990000-0000-7000-8000-000000000001",
+        "vfa1_01990000-0000-7000-8000-000000000002"
+      ]
+    },
+    "operator_args": {
+      "project_id": "p",
+      "audio_asset_ids": [
+        "vfa1_01990000-0000-7000-8000-000000000001",
+        "vfa1_01990000-0000-7000-8000-000000000002"
+      ],
+      "action": "prepare"
+    },
+    "basis": {
+      "count": 1,
+      "action": "prepare",
+      "input_count": 2
+    }
+  }
+]

@@ -121,10 +121,7 @@ func (s *Server) quote(w http.ResponseWriter, r *http.Request, id any, env map[s
 		return
 	}
 	// Use only caller-provided specifications. No ledger, media or worker access.
-	basis := map[string]any{"count": 1}
 	source, _, _ := strings.Cut(spec.Name, ".")
-	var unit any
-
 	if unsupportedMedia(args) {
 		invalid("arguments.media")
 		return
@@ -132,30 +129,105 @@ func (s *Server) quote(w http.ResponseWriter, r *http.Request, id any, env map[s
 	if source == "acestep" {
 		source = "ace-step"
 	}
-	for _, k := range []string{"max_duration_seconds", "epochs", "batch_size", "candidate_number"} {
-		if n, ok := args[k].(float64); ok {
-			if n <= 0 || k == "max_duration_seconds" && source == "music3" && n > 300 {
-				invalid("arguments." + k)
-				return
-			}
-			basis[k] = n
-		}
-	}
-	if end, ok := args["end_seconds"].(float64); ok {
-		start, _ := args["start_seconds"].(float64)
-		if start < 0 || end <= start {
-			invalid("arguments.end_seconds")
-			return
-		}
-		basis["duration_seconds"] = end - start
-	}
-	if ids, ok := args["audio_asset_ids"].([]any); ok {
-		basis["input_count"] = len(ids)
-	}
-	if action, ok := args["action"].(string); ok {
-		basis["action"] = action
+	basis, field := musicBasis(source, args)
+	if field != "" {
+		invalid("arguments." + field)
+		return
 	}
 
 	writeBudgetResult(w, 200, id, map[string]any{"tool": spec.Name, "estimated_at": time.Now().UTC().Format(time.RFC3339Nano), "basis": basis,
-		"status": "unknown", "items": []map[string]any{{"source": source, "unit": unit, "amount": nil}}, "reason": "rate_unknown", "points": nil}, false)
+		"status": "unknown", "items": []map[string]any{{"source": source, "unit": nil, "amount": nil}}, "reason": "metering_unavailable", "points": nil}, false)
+}
+
+func musicBasis(source string, args map[string]any) (map[string]any, string) {
+	basis := map[string]any{"count": 1}
+	for _, limit := range []struct {
+		name     string
+		min, max float64
+	}{
+		{"candidate_number", 1, 99}, {"seed", 0, 2147483647},
+		{"epochs", 10, 1000}, {"batch_size", 1, 16}, {"edit_strength", 0, 1},
+		{"pitch_shift", -24, 24}, {"index_rate", 0, 1}, {"filter_radius", 0, 7},
+		{"rms_mix_rate", 0, 1}, {"protect", 0, 0.5}, {"crossfade_seconds", 0.05, 3},
+	} {
+		if n, ok := args[limit.name].(float64); ok && (n < limit.min || n > limit.max) {
+			return nil, limit.name
+		}
+	}
+	number := func(name string, fallback float64) float64 {
+		if n, ok := args[name].(float64); ok {
+			return n
+		}
+		return fallback
+	}
+	switch source {
+	case "music3", "yue2":
+		defaultDuration := 200.0
+		if source == "yue2" {
+			defaultDuration = 60
+		}
+		duration := number("max_duration_seconds", defaultDuration)
+		if duration <= 0 || (source == "music3" && (duration < 1 || duration > 300)) {
+			return nil, "max_duration_seconds"
+		}
+		basis["max_duration_seconds"] = duration
+		basis["version_count"] = 1
+	case "ace-step":
+		mode, _ := args["mode"].(string)
+		if mode == "duet_vocal" {
+			if _, ok := args["audio_asset_id"].(string); !ok {
+				return nil, "audio_asset_id"
+			}
+			basis["input_count"] = 1
+		}
+		if v, ok := args["preservation_mode"].(string); ok && v != "conservative" && v != "balanced" && v != "aggressive" {
+			return nil, "preservation_mode"
+		}
+		start, hasStart := args["start_seconds"].(float64)
+		end, hasEnd := args["end_seconds"].(float64)
+		if mode == "repaint" || hasStart || hasEnd {
+			if !hasStart || start < 0 {
+				return nil, "start_seconds"
+			}
+			if !hasEnd || end <= start || end-start > 60 {
+				return nil, "end_seconds"
+			}
+			if 2*number("crossfade_seconds", 1) > end-start {
+				return nil, "crossfade_seconds"
+			}
+			basis["duration_seconds"] = end - start
+			basis["segment_count"] = 1
+			basis["version_count"] = 1
+		}
+	case "uvr5":
+		basis["input_count"] = 1
+	case "rvc":
+		if method, ok := args["f0_method"].(string); ok && method != "rmvpe" && method != "harvest" && method != "pm" && method != "crepe" {
+			return nil, "f0_method"
+		}
+		if action, ok := args["action"].(string); ok {
+			basis["action"] = action
+			if action == "train" {
+				basis["epochs"] = number("epochs", 200)
+				basis["batch_size"] = number("batch_size", 4)
+			}
+		}
+		if ids, ok := args["audio_asset_ids"].([]any); ok {
+			if len(ids) == 0 || len(ids) > 20 {
+				return nil, "audio_asset_ids"
+			}
+			seen := map[string]bool{}
+			for _, v := range ids {
+				id, ok := v.(string)
+				if !ok || seen[id] {
+					return nil, "audio_asset_ids"
+				}
+				seen[id] = true
+			}
+			basis["input_count"] = len(ids)
+		} else if _, ok := args["audio_asset_id"]; ok {
+			basis["input_count"] = 1
+		}
+	}
+	return basis, ""
 }
