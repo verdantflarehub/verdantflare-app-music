@@ -49,6 +49,12 @@ class MusicServer(MCPServer):
         if field:
             return structured_result(unsupported(field)).model_copy(update={"is_error": True})
         operation = EXECUTOR.get(name, name)
+        if operation == "music.budget":
+            # Reject misplaced media fields before the execution-only track resolver.
+            if set(arguments) != {"tool", "arguments"}:
+                return structured_result({"error": {"code": "invalid_argument", "field": "parameters"}}).model_copy(
+                    update={"is_error": True})
+            return await super().call_tool(operation, arguments, context)
         if operation in PUBLIC or operation == AUDIO_IMPORT:
             _log.info("music_call requested=%s canonical=%s operation=%s",
                       name, PUBLIC.get(operation, operation), operation)

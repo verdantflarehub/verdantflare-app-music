@@ -176,6 +176,15 @@ def deterministic_project_audio_id(
     return "art_" + hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()[:32]
 
 
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
 class _PeerHTTPClient:
     def __init__(
         self,
@@ -224,6 +233,10 @@ class _PeerHTTPClient:
             "X-User-Id": caller["user_id"],
             "X-Request-Id": caller["request_id"],
         }
+        budget_access = path == "/internal/v1/project/budget_access"
+        if budget_access:
+            headers["Accept-Encoding"] = "identity"
+            max_bytes = min(max_bytes, 16 * 1024)
         if project_id:
             headers["X-Project-Id"] = project_id
         content: bytes | None = None
@@ -245,6 +258,10 @@ class _PeerHTTPClient:
                     raise ExecutionError(f"{self.service_label} rejected request (HTTP {resp.status_code})")
                 if resp.status_code < 200 or resp.status_code >= 300:
                     raise ExecutionError(f"{self.service_label} unavailable (HTTP {resp.status_code})")
+                if budget_access and (resp.status_code != 200 or "Content-Encoding" in resp.headers
+                                      or resp.headers.get("Content-Type") != "application/json"
+                                      or resp.headers.get("X-Request-Id") != caller["request_id"]):
+                    raise ExecutionError("Project returned invalid budget response")
                 buf = bytearray()
                 for chunk in resp.iter_bytes():
                     if not chunk:
@@ -274,7 +291,8 @@ class _PeerHTTPClient:
             max_bytes=4 * 1024 * 1024,
         )
         try:
-            parsed = json.loads(raw.decode("utf-8"))
+            hook = _unique_fields if path == "/internal/v1/project/budget_access" else None
+            parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=hook)
         except Exception as exc:
             raise ExecutionError(f"{self.service_label} returned invalid JSON") from exc
         if not isinstance(parsed, dict):

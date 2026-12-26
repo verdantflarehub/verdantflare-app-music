@@ -12,8 +12,99 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
         result = await server.mcp.call_tool("music.budget", dict(tool=name, arguments=args))
         return result.structured_content
 
+    async def test_quote_never_resolves_execution_tracks(self):
+        from verdantflare_music_mcp.access import Access, CURRENT
+
+        token = CURRENT.set(Access("org", "user"))
+        fixed = "vfa1_019a00b0-0000-7000-8000-000000000001"
+        try:
+            with (patch.object(server.mcp, "resolve_audio") as resolve,
+                  patch.object(server, "budget_permitted", return_value=True) as authorize):
+                args = dict(project_id="p", audio_asset_id=fixed, start_seconds=5, end_seconds=9,
+                            instructions="test", revision_number=3)
+                envelope = dict(tool="music.redraw", arguments=args)
+                for field, value in (("audio_asset_id", fixed), ("audio_asset_ids", [fixed])):
+                    result = await server.mcp.call_tool("music.budget", {**envelope, field: value})
+                    self.assertTrue(result.is_error)
+                    self.assertEqual(result.structured_content["error"]["code"], "invalid_argument")
+                authorize.assert_not_called()
+                self.assertEqual((await self.query("music.redraw", **args))["status"], "unknown")
+                authorize.assert_called_once_with("p", write=True)
+                resolve.assert_not_called()
+        finally:
+            CURRENT.reset(token)
+
+    async def test_project_budget_preflight(self):
+        import httpx
+        from verdantflare_music_mcp.access import Access, CURRENT
+        from verdantflare_music_mcp.project_audio import _PeerHTTPClient, ProjectAudioImporter, ExecutionError
+
+        path = "/internal/v1/project/budget_access"
+        seen = []
+        mode = "ok"
+
+        def dispatch(request):
+            args = json.loads(request.content)
+            seen.append((request.url.path, args))
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.headers["X-User-Id"], "user")
+            self.assertEqual(request.headers["X-Organization-Id"], "org")
+            if mode == "execution":
+                self.assertEqual(request.url.path, "/internal/v1/project/open")
+                return httpx.Response(403)
+            self.assertEqual(request.url.path, path)
+            if mode == "missing":
+                return httpx.Response(404)
+            if mode == "forbidden":
+                return httpx.Response(403)
+            headers = {"X-Request-Id": request.headers["X-Request-Id"], "Content-Type": "application/json"}
+            basis = {"operation": "open", "count": 1, "require_write": args.get("require_write", False)}
+            reply = {"tool": "project.open", "status": "free", "items": [], "basis": basis,
+                     "estimated_at": "2026-12-26T12:00:00Z", "reason": None, "points": None}
+            if mode == "write":
+                basis["require_write"] = 1
+            elif mode == "wrong":
+                basis["require_write"] = False
+            elif mode == "id":
+                headers["X-Request-Id"] = "other"
+            elif mode == "type":
+                headers["Content-Type"] = "text/plain"
+            elif mode == "items":
+                reply["items"] = [{"amount": 0}]
+            elif mode == "points":
+                del reply["points"]
+            elif mode == "duplicate":
+                return httpx.Response(200, headers=headers, content='{"status":"paid",' + json.dumps(reply)[1:])
+            return httpx.Response(200, headers=headers, json=reply)
+
+        client = _PeerHTTPClient("https://project.invalid", "test", service_label="Project",
+                                 transport=httpx.MockTransport(dispatch))
+        self.addCleanup(client.close)
+        actor = Access("org", "user")
+        token = CURRENT.set(actor)
+        try:
+            with patch.object(ProjectAudioImporter, "_project", return_value=(client, False)):
+                args = dict(project_id="p", lyrics="private", instructions="private", candidate_number=1)
+                value = await self.query("music.generate", **args)
+                self.assertEqual(value.get("status"), "unknown", (value, seen))
+                self.assertEqual((await self.query("music.list", project_id="p"))["status"], "free")
+                self.assertEqual(seen, [(path, {"project_id": "p", "require_write": True}),
+                                        (path, {"project_id": "p"})])
+                self.assertEqual(actor.decisions, {})
+                for mode in ("missing", "forbidden"):
+                    self.assertEqual((await self.query("music.generate", **args))["error"]["code"],
+                                     "project_access_denied")
+                for mode in ("write", "wrong", "id", "type", "items", "points", "duplicate"):
+                    with self.subTest(mode=mode), self.assertRaises(ExecutionError):
+                        actor.check_budget("p", True)
+                mode = "execution"
+                self.assertFalse(actor.check("p", True))
+                self.assertEqual(len(seen), 12)
+        finally:
+            CURRENT.reset(token)
+
     async def test_read_only(self):
-        with (patch.object(server, "permitted", return_value=True),
+        with (patch.object(server, "budget_permitted", return_value=True),
               patch.object(server, "executor") as executor,
               patch.object(server, "_active_store") as store,
               patch.object(server, "_forward_music_operator") as forward):
@@ -54,7 +145,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.query("music.list"))["items"], [])
         for name in ("music.budget", "asset.import", "video.create"):
             self.assertEqual((await self.query(name))["error"]["code"], "tool_not_found")
-        with patch.object(server, "permitted", return_value=False):
+        with patch.object(server, "budget_permitted", return_value=False):
             self.assertEqual((await self.query("music.list", project_id="p"))["error"]["code"], "project_access_denied")
         for key in LIMITS:
             self.assertEqual((await self.query("music.generate", **{key: 1}))["error"]["field"], key)
@@ -69,7 +160,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
         exposed = {entry["name"] for entry in server.TOOLS_SCHEMA} - {"music.budget"}
         self.assertEqual(exposed, FREE | SOURCES.keys())
         self.assertFalse(FREE & SOURCES.keys())
-        with (patch.object(server, "permitted", return_value=True),
+        with (patch.object(server, "budget_permitted", return_value=True),
               patch.object(server, "executor") as executor,
               patch.object(server, "_active_store") as store,
               patch.object(server, "_forward_music_operator") as forward):
@@ -102,7 +193,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             forward.assert_not_called()
 
     async def test_invalid_specs_fail_before_estimation(self):
-        with patch.object(server, "permitted", return_value=True):
+        with patch.object(server, "budget_permitted", return_value=True):
             for key, value in (("pitch_shift", 25), ("index_rate", 2), ("filter_radius", -1),
                                ("rms_mix_rate", -1), ("protect", 0.51), ("f0_method", "other")):
                 result = await self.query("voice.convert", project_id="p", audio_asset_id="a",
@@ -116,7 +207,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_operator_cases(self):
         cases = json.loads(Path(__file__).with_name("operator_budget_cases.json").read_text(encoding="utf-8"))
-        with patch.object(server, "permitted", return_value=True):
+        with patch.object(server, "budget_permitted", return_value=True):
             for case in cases:
                 with self.subTest(tool=case["mcp"]):
                     value = await self.query(case["mcp"], **case["args"])

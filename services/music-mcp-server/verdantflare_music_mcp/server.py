@@ -20,7 +20,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
-from .access import CURRENT, Access, permitted, standalone
+from .access import CURRENT, Access, budget_permitted, permitted, standalone
 from .track_bindings import TrackBindings, operator_arguments
 from .track_delivery import TrackDelivery, approved_track
 from .tool_names import AUDIO_IMPORT, PUBLIC, MusicServer, public_description
@@ -1153,7 +1153,7 @@ production_jobs = register_production(mcp, executor, _emit_artifact_result, _pro
 def music_budget(tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
     """Estimate a music operation without reading media, submitting jobs or loading models."""
     schemas = {item["name"]: item["inputSchema"] for item in TOOLS_SCHEMA}
-    value = budget.estimate(PUBLIC.get(tool, tool), arguments, schemas, permitted)
+    value = budget.estimate(PUBLIC.get(tool, tool), arguments, schemas, budget_permitted)
     return structured_result(value).model_copy(update={"is_error": "error" in value})
 
 
