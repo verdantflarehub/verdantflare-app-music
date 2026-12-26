@@ -5,8 +5,10 @@ import math
 
 from jsonschema import Draft202012Validator
 
+from .access import CURRENT, standalone
 from .artifacts import require_project_id
 from .duet import DuetLine, build_duet_plan
+from .track_bindings import check_media_arguments
 
 
 LIMITS = frozenset(("budget_limit", "budget_unit", "price_ceiling", "budget_per_call",
@@ -66,6 +68,11 @@ def estimate(tool, args, schemas, permitted):
     problem = next(Draft202012Validator(dict(schema, required=required, additionalProperties=False)).iter_errors(args), None)
     if problem:
         return invalid(str(next(iter(problem.path), "parameters")))
+    if CURRENT.get() is not None or not standalone():
+        try:
+            check_media_arguments(tool, args)
+        except ValueError:
+            return invalid("parameters")
     if args.get("project_id") is not None:
         try:
             project = require_project_id(args["project_id"])

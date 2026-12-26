@@ -11,6 +11,7 @@ import time
 from typing import Annotated, Any
 import uuid
 
+from jsonschema import Draft202012Validator
 from mcp import types
 from pydantic import Field
 from mcp.server.transport_security import TransportSecuritySettings
@@ -1159,6 +1160,10 @@ def music_budget(tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
 
 
 TOOLS_SCHEMA = _extract_tools_schema()
+mcp.public_validators = {
+    item["name"]: Draft202012Validator(dict(item["inputSchema"], additionalProperties=False))
+    for item in TOOLS_SCHEMA
+}
 MUSIC_TOOLS_SCHEMA = TOOLS_SCHEMA
 registry = EtcdRegistry(domain="music", tools=TOOLS_SCHEMA, version=__version__)
 dashboard = MusicDashboard(

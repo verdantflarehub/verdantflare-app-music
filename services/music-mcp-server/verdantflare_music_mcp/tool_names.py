@@ -9,7 +9,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from .access import CURRENT, standalone
-from .track_bindings import FIXED_INPUTS, resolve_arguments
+from .track_bindings import FIXED_INPUTS, check_media_arguments, resolve_arguments
 from .budget import removed_field, unsupported
 from .results import structured_result
 
@@ -32,6 +32,7 @@ def public_description(description: str) -> str:
 
 class MusicServer(MCPServer):
     resolve_audio = None
+    public_validators = None
 
     async def list_tools(self):
         tools = await super().list_tools()
@@ -44,7 +45,7 @@ class MusicServer(MCPServer):
         ]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
-        # Resolve exactly once, before validation. Never retry on a handler error.
+        # Resolve aliases once. Never retry on a handler error.
         field = removed_field(arguments)
         if field:
             return structured_result(unsupported(field)).model_copy(update={"is_error": True})
@@ -60,9 +61,12 @@ class MusicServer(MCPServer):
                       name, PUBLIC.get(operation, operation), operation)
         if operation == AUDIO_IMPORT:
             raise ValueError("use music.audio.bind with an authorized fixed ID")
-        if self.resolve_audio and (CURRENT.get() is not None or not standalone()):
-            if {"source_url", "content_ref", "audio_wav_base64", "return_wav_base64"} & arguments.keys():
-                raise ValueError("unsupported media transport")
+        if CURRENT.get() is not None or not standalone():
+            public = PUBLIC.get(operation, operation)
+            validator = self.public_validators.get(public) if self.public_validators else None
+            if validator is None or not validator.is_valid(arguments):
+                raise ValueError("invalid music arguments")
+            check_media_arguments(public, arguments)
             bindings = {}
             arguments = await asyncio.to_thread(resolve_arguments, arguments, self.resolve_audio, bindings)
             token = FIXED_INPUTS.set(bindings)

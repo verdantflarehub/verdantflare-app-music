@@ -8,7 +8,7 @@ import re
 import sqlite3
 
 from .access import CURRENT, permitted
-from .artifacts import ArtifactError, ArtifactNotFound
+from .artifacts import ArtifactError, ArtifactNotFound, require_project_id
 
 FIXED_INPUTS = ContextVar("music_fixed_inputs", default=None)
 FIXED = re.compile(r"vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -17,6 +17,73 @@ _SINGLE = frozenset({
     "male_asset_id", "voice_prefix_asset_id", "backing_vocal_asset_id", "carrier_asset_id",
 })
 _MULTI = frozenset({"audio_asset_ids", "additional_vocal_asset_ids"})
+_TRANSPORT = frozenset("""
+    content contentref sourcecontentref cref contentpath base64 datab64 bytes data
+    chunks chunk chunkindex chunksize chunkoffset chunkcount uploadid importid
+    original returnoriginal includeoriginal file filename url uri path dataurl
+    sourceurl downloadurl uploadurl audiourl videourl imageurl downloadpath filepath
+    localpath storeid fixedinputs stationinputs
+""".split())
+_INLINE = re.compile(r"data:[^,\s]*;\s*base64\s*,", re.I)
+_ADDRESS = re.compile(r"(?:https?|file|ftp|blob)://", re.I)
+_AUDIO_KEYS = {name.replace("_", "") for name in _SINGLE | _MULTI}
+
+
+def _check_value(value, field="", depth=0):
+    if depth > 64:
+        raise ValueError("invalid media nesting")
+    if isinstance(value, dict):
+        for name, item in value.items():
+            key = name.lower()
+            compact = key.replace("_", "").replace("-", "")
+            if (compact in _TRANSPORT or compact in _AUDIO_KEYS
+                    or compact.endswith(("artifactid", "artifactids", "base64"))
+                    or key.endswith(("_url", "_uri", "_path", "_b64", "_bytes"))):
+                raise ValueError("unsupported media transport")
+            _check_value(item, key, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _check_value(item, "", depth + 1)
+    elif isinstance(value, str):
+        if _INLINE.search(value) or (field not in {"lyrics", "text", "title", "description", "prompt"}
+                                     and _ADDRESS.search(value)):
+            raise ValueError("unsupported media transport")
+
+
+def _wav_label(value):
+    return (isinstance(value, str) and 4 < len(value) <= 128 and value.lower().endswith(".wav")
+            and value == value.strip() and not re.search(r"[/\\:\x00-\x1f\x7f-\x9f]", value))
+
+
+def check_media_arguments(tool, args):
+    """Validate the entire public request before the first authorized track lookup."""
+    other = dict(args)
+    if args.get("project_id") is not None:
+        require_project_id(args["project_id"])
+    if tool == "music.audio.bind":
+        from .project_audio import validate_source_spec
+        from .executor import require_sha256
+
+        fixed = other.pop("artifact_id", None)
+        source = other.get("source")
+        if (not isinstance(fixed, str) or not FIXED.fullmatch(fixed)
+                or not _wav_label(other.pop("filename", None)) or not isinstance(source, dict)
+                or source.get("kind") == "speech_output" and not _wav_label(source.get("output_name"))):
+            raise ValueError("invalid audio binding")
+        validate_source_spec(source)
+        require_sha256(args["expected_sha256"])
+    for name in (_SINGLE | _MULTI).intersection(args):
+        value = other.pop(name)
+        if value is None:
+            continue
+        values = value if name in _MULTI else [value]
+        limit = 16 if tool == "music.mix.render" else 20
+        if (not isinstance(values, list) or len(values) > limit
+                or any(not isinstance(v, str) or not FIXED.fullmatch(v) for v in values)
+                or name == "audio_asset_ids" and not values
+                or tool == "music.voice.prepare" and len(set(values)) != len(values)):
+            raise ValueError("invalid fixed audio inputs")
+    _check_value(other)
 
 
 class TrackBindings:
@@ -100,6 +167,8 @@ def resolve_arguments(arguments, resolve, bindings):
         if not isinstance(fixed, str) or not FIXED.fullmatch(fixed):
             raise ValueError("audio inputs require a fixed artifact_id")
         if fixed not in seen:
+            if resolve is None:
+                raise ValueError("audio resolver unavailable")
             seen[fixed] = resolve(arguments.get("project_id"), fixed)
             bindings[seen[fixed]] = fixed
         return seen[fixed]
