@@ -27,8 +27,14 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((quote["status"], quote["items"], quote["reason"], quote["points"]),
                              ("free", [], None, None))
             os.environ["MUSIC3_OPERATOR_MCP_URL"] = "http://music-minimax-music3-control:8080/mcp"
-            os.environ["MUSIC3_CHENGDU_BRIDGE_ENABLED"] = "true"
-            self.assertEqual((await self.query("music.generate", **args))["status"], "unknown")
+            with patch.object(server.budget.httpx, "get") as probe:
+                reply = probe.return_value.raise_for_status.return_value.json
+                for flag, status in ((None, "unknown"), (False, "unknown"), (True, "free")):
+                    reply.return_value = {"appId": "music-minimax-music3", "status": "ok", "localOnly": flag}
+                    self.assertEqual((await self.query("music.generate", **args))["status"], status)
+                self.assertEqual(probe.call_args.args, ("http://music-minimax-music3-control:8080/healthz",))
+                probe.side_effect = server.budget.httpx.ConnectError("offline")
+                self.assertEqual((await self.query("music.generate", **args))["status"], "unknown")
             stem = dict(project_id="p", audio_asset_id="a")
             self.assertEqual((await self.query("stems.separate", **stem))["status"], "unknown")
             os.environ["UVR5_OPERATOR_MCP_URL"] = "http://music-uvr5-control.verdantflare-app.svc.cluster.local:8080/mcp"

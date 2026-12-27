@@ -88,7 +88,7 @@ func (s OperatorSpec) EffectiveTools() []ToolSpec {
 		return s.Tools
 	}
 	if strings.TrimSpace(s.Tool.Name) != "" {
-		return []ToolSpec{s.Tool, budgetSpec(s.Tool)}
+		return []ToolSpec{s.Tool}
 	}
 	return nil
 }
@@ -157,7 +157,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
-		AppVersion:      "0.2.11",
+		AppVersion:      "0.2.12",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -190,7 +190,7 @@ func Music3Spec() OperatorSpec {
 func AceStepSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-ace-step",
-		AppVersion:      "0.2.7",
+		AppVersion:      "0.2.8",
 		DisplayName:     "Music ACE-Step 1.5",
 		Subtitle:        "条件音频局部区间重绘与对唱伴奏生成算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -229,7 +229,7 @@ func AceStepSpec() OperatorSpec {
 func UVR5Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-uvr5",
-		AppVersion:      "0.2.7",
+		AppVersion:      "0.2.8",
 		DisplayName:     "Music UVR5 RoFormer",
 		Subtitle:        "伴奏与干声高保真分轨算子应用（常驻 1 副本占 1 卡，支持手动伸缩）。",
 		ExecutionMode:   ModeResidentGPU,
@@ -257,7 +257,7 @@ func UVR5Spec() OperatorSpec {
 func RVCSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-rvc",
-		AppVersion:      "0.2.12",
+		AppVersion:      "0.2.13",
 		DisplayName:     "Music RVC v2",
 		Subtitle:        "干声音色转换与声学训练集预处理算子应用（CPU 常驻，零 GPU 租约开销）。",
 		ExecutionMode:   ModeResidentCPU,
@@ -296,7 +296,7 @@ func RVCSpec() OperatorSpec {
 func YuE2Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-yue2",
-		AppVersion:      "0.2.7",
+		AppVersion:      "0.2.8",
 		DisplayName:     "Music YuE2",
 		Subtitle:        "总谱条件化翻唱编曲与导唱扒谱算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -405,16 +405,33 @@ func (s *Server) renderDashboardHTML() string {
 	).Replace(normalized)
 }
 
+func (s *Server) music3LocalOnly() bool {
+	if strings.TrimSpace(s.ChengduBridgeURL) != "" {
+		return false
+	}
+	engine := strings.TrimRight(strings.TrimSpace(s.LocalEngineURL), "/")
+	if s.Music3Exec != nil {
+		if url := strings.TrimRight(strings.TrimSpace(s.Music3Exec.EngineURL), "/"); url != "" {
+			engine = url
+		}
+	}
+	return engine == "http://music-minimax-music3:8000" || engine == "http://music-minimax-music3.verdantflare-app.svc.cluster.local:8000"
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-		writeJSON(w, http.StatusOK, map[string]any{
+		health := map[string]any{
 			"status":          "ok",
 			"appId":           s.Spec.AppID,
 			"version":         s.EffectiveAppVersion(),
 			"executionMode":   s.Spec.ExecutionMode,
 			"gpuCount":        s.Spec.GPUCount,
 			"defaultReplicas": s.Spec.DefaultReplicas,
-		})
+		}
+		if s.Spec.AppID == "music-minimax-music3" {
+			health["localOnly"] = s.music3LocalOnly()
+		}
+		writeJSON(w, http.StatusOK, health)
 		return
 	}
 	if r.URL.Path == StudioDeclarationPath || r.URL.Path == StudioAssetIndexPath || strings.HasPrefix(r.URL.Path, StudioAssetPathPrefix) {
@@ -567,7 +584,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		if field != "" {
 			const code = "unsupported_parameter"
-			writeJSON(w, http.StatusBadRequest, map[string]any{"code": code, "errorCode": code, "field": field, "message": "Remove this field and query the operator budget tool."})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": code, "errorCode": code, "field": field, "message": "Remove this field and query music.budget."})
 			return
 		}
 		if s.IsStopped != nil && s.IsStopped(r.Context()) {
@@ -654,21 +671,15 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			Arguments map[string]any `json:"arguments"`
 		}
 		err := json.Unmarshal(rpc.Params, &call)
-		if err == nil && s.Spec.Tool.Name != "" && (call.Name == s.Spec.Tool.Name || call.Name == budgetSpec(s.Spec.Tool).Name) {
-			if rejectControls(w, rpc.ID, call.Arguments) {
-				return
-			}
-			if call.Name != s.Spec.Tool.Name {
-				s.quote(w, r, rpc.ID, call.Arguments)
-				return
-			}
+		if err != nil || s.Spec.Tool.Name == "" || call.Name != s.Spec.Tool.Name {
+			writeJSON(w, http.StatusNotFound, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32601, "message": "unknown tool"}})
+			return
+		}
+		if rejectControls(w, rpc.ID, call.Arguments) {
+			return
 		}
 		if s.IsStopped != nil && s.IsStopped(r.Context()) {
 			writeJSON(w, http.StatusConflict, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32002, "message": "APP_STOPPED"}})
-			return
-		}
-		if err != nil || call.Name != s.Spec.Tool.Name {
-			writeJSON(w, http.StatusNotFound, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32601, "message": "unknown tool"}})
 			return
 		}
 		if unsupportedMedia(call.Arguments) {

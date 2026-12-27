@@ -4,6 +4,7 @@ import json
 import math
 import os
 
+import httpx
 from jsonschema import Draft202012Validator
 
 from .access import CURRENT, standalone
@@ -54,11 +55,19 @@ def internal_execution(tool, services):
     key, app, attr, port = _ROUTES[source]
     operator = key and os.environ.get(key + "_OPERATOR_MCP_URL", "").strip()
     if operator:
-        # Music3 control can independently select or fall back to a bridge.
-        if source == "music3":
+        if operator not in (f"http://{app}-control:8080/mcp",
+                             f"http://{app}-control.verdantflare-app.svc.cluster.local:8080/mcp"):
             return False
-        return operator in (f"http://{app}-control:8080/mcp",
-                            f"http://{app}-control.verdantflare-app.svc.cluster.local:8080/mcp")
+        if source != "music3":
+            return True
+        # A configured fallback may route a local lease failure to the bridge.
+        try:
+            health = httpx.get(operator.removesuffix("/mcp") + "/healthz", timeout=2,
+                               trust_env=False, follow_redirects=False).raise_for_status().json()
+        except (httpx.HTTPError, ValueError):
+            return False
+        return (isinstance(health, dict) and health.get("status") == "ok"
+                and health.get("appId") == app and health.get("localOnly") is True)
     origin = getattr(services, attr, None)
     return isinstance(origin, str) and origin in (f"http://{app}:{port}", f"http://{app}.verdantflare-app.svc.cluster.local:{port}")
 
