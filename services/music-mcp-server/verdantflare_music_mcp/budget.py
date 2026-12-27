@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import math
+import os
 
 from jsonschema import Draft202012Validator
 
@@ -30,6 +31,38 @@ SOURCES = {
 }
 
 
+# The operator takes precedence over the worker configured on the executor.
+# Transcription calls Yue2 directly even when covers use its MCP operator.
+_ROUTES = {
+    "music3": ("MUSIC3", "music-minimax-music3", "music3", 8000),
+    "ace-step": ("ACESTEP", "music-ace-step", "music_editor", 8001),
+    "yue2": ("YUE2", "music-yue2", "yue2", 8000),
+    "sheetsage2": (None, "music-yue2", "yue2", 8000),
+    "uvr5": ("UVR5", "music-uvr5", "uvr5", 8000),
+    "rvc": ("RVC", "music-rvc", "rvc", 8000),
+    "lyrics-aligner": (None, "music-lyrics-aligner", "lyrics_aligner", 8000),
+    "audio-mixer": (None, "music-audio-mixer", "mixer", 8000),
+}
+
+
+def internal_execution(tool, services):
+    if tool == "music.duet.preview":
+        return True  # In-process PCM preview, without a provider call.
+    source = SOURCES.get(tool)
+    if source not in _ROUTES:
+        return False
+    key, app, attr, port = _ROUTES[source]
+    operator = key and os.environ.get(key + "_OPERATOR_MCP_URL", "").strip()
+    if operator:
+        # Music3 control can independently select or fall back to a bridge.
+        if source == "music3":
+            return False
+        return operator in (f"http://{app}-control:8080/mcp",
+                            f"http://{app}-control.verdantflare-app.svc.cluster.local:8080/mcp")
+    origin = getattr(services, attr, None)
+    return isinstance(origin, str) and origin in (f"http://{app}:{port}", f"http://{app}.verdantflare-app.svc.cluster.local:{port}")
+
+
 def removed_field(args):
     if not args:
         return None
@@ -53,7 +86,7 @@ def invalid(field):
     return {"error": {"code": "invalid_argument", "field": "arguments." + field}}
 
 
-def estimate(tool, args, schemas, permitted, *, task_project):
+def estimate(tool, args, schemas, permitted, *, task_project, services=None):
     if tool == "music.budget" or tool not in schemas:
         return {"error": {"code": "tool_not_found"}}
     field = removed_field(args)
@@ -196,7 +229,7 @@ def estimate(tool, args, schemas, permitted, *, task_project):
         if not args["audio_asset_ids"] or not all(x.strip() for x in args["audio_asset_ids"]):
             return invalid("audio_asset_ids")
         basis["input_count"] = len(args["audio_asset_ids"])
-    free = tool in FREE
+    free = tool in FREE or internal_execution(tool, services)
     return dict(tool=tool, estimated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 basis=basis, status="free" if free else "unknown", points=None,
                 items=[] if free else [dict(source=SOURCES.get(tool), unit=None, amount=None)],

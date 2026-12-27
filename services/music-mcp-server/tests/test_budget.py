@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -14,6 +15,24 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
     async def query(self, name, **args):
         result = await server.mcp.call_tool("music.budget", dict(tool=name, arguments=args))
         return result.structured_content
+
+    async def test_internal_worker_and_bridge_selection(self):
+        services = SimpleNamespace(music3="http://music-minimax-music3:8000", uvr5="https://other.invalid")
+        args = dict(project_id="p", lyrics="private", instructions="private", candidate_number=1)
+        with (patch.object(server, "budget_permitted", return_value=True),
+              patch.object(server.executor, "service_urls", services),
+              patch.object(server, "_forward_music_operator", side_effect=AssertionError("operator invoked")),
+              patch.dict(os.environ, {"MUSIC3_OPERATOR_MCP_URL": "", "UVR5_OPERATOR_MCP_URL": ""})):
+            quote = await self.query("music.generate", **args)
+            self.assertEqual((quote["status"], quote["items"], quote["reason"], quote["points"]),
+                             ("free", [], None, None))
+            os.environ["MUSIC3_OPERATOR_MCP_URL"] = "http://music-minimax-music3-control:8080/mcp"
+            os.environ["MUSIC3_CHENGDU_BRIDGE_ENABLED"] = "true"
+            self.assertEqual((await self.query("music.generate", **args))["status"], "unknown")
+            stem = dict(project_id="p", audio_asset_id="a")
+            self.assertEqual((await self.query("stems.separate", **stem))["status"], "unknown")
+            os.environ["UVR5_OPERATOR_MCP_URL"] = "http://music-uvr5-control.verdantflare-app.svc.cluster.local:8080/mcp"
+            self.assertEqual((await self.query("stems.separate", **stem))["status"], "free")
 
     async def test_status_quote_requires_one_locator(self):
         request = "018fa210-1234-7000-8000-123456789abc"
@@ -142,10 +161,12 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
         actor = Access("org", "user")
         token = CURRENT.set(actor)
         try:
-            with patch.object(ProjectAudioImporter, "_project", return_value=(client, False)):
+            with (patch.object(ProjectAudioImporter, "_project", return_value=(client, False)),
+                  patch.dict(os.environ, {"MUSIC3_OPERATOR_MCP_URL": ""}),
+                  patch.object(server.executor, "service_urls", SimpleNamespace(music3="http://music-minimax-music3:8000"))):
                 args = dict(project_id="p", lyrics="private", instructions="private", candidate_number=1)
                 value = await self.query("music.generate", **args)
-                self.assertEqual(value.get("status"), "unknown", (value, seen))
+                self.assertEqual(value.get("status"), "free", (value, seen))
                 self.assertEqual((await self.query("music.list", project_id="p"))["status"], "free")
                 self.assertEqual(seen, [(path, {"project_id": "p", "require_write": True}),
                                         (path, {"project_id": "p"})])
@@ -270,12 +291,16 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_operator_cases(self):
         cases = json.loads(Path(__file__).with_name("operator_budget_cases.json").read_text(encoding="utf-8"))
-        with patch.object(server, "budget_permitted", return_value=True):
+        services = SimpleNamespace(music3="http://music-minimax-music3:8000", music_editor="http://music-ace-step:8001",
+                                   uvr5="http://music-uvr5:8000", rvc="http://music-rvc:8000", yue2="http://music-yue2:8000")
+        env = {k + "_OPERATOR_MCP_URL": "" for k in ("MUSIC3", "ACESTEP", "UVR5", "RVC", "YUE2")}
+        with (patch.object(server, "budget_permitted", return_value=True), patch.dict(os.environ, env),
+              patch.object(server.executor, "service_urls", services)):
             for case in cases:
                 with self.subTest(tool=case["mcp"]):
                     value = await self.query(case["mcp"], **case["args"])
                     self.assertEqual(value["basis"], case["basis"])
-                    self.assertEqual(value["items"], [{"source": case["source"], "amount": None, "unit": None}])
-                    self.assertEqual(value["status"], "unknown")
-                    self.assertEqual(value["reason"], "metering_unavailable")
+                    self.assertEqual(value["items"], [])
+                    self.assertEqual(value["status"], "free")
+                    self.assertIsNone(value["reason"])
                     self.assertIsNone(value["points"])
