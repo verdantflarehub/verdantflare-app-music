@@ -772,16 +772,6 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 		hasLease = true
 	}
 
-	if srv.Store != nil {
-		rec.Status = "running"
-		rec.Result = map[string]any{
-			"lease_id":      lease.LeaseID,
-			"fencing_token": lease.FencingToken,
-		}
-		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		_ = srv.Store.Update(execCtx, rec)
-	}
-
 	var leaseMu sync.Mutex
 	hbCtx, stopHB := context.WithCancel(execCtx)
 	hbDone := make(chan struct{})
@@ -848,6 +838,23 @@ func (e *Music3Executor) Execute(ctx context.Context, srv *Server, rec TaskRecor
 			}
 		}
 	}()
+
+	// Install lease cleanup before persisting the running state. A failed
+	// write must never reach worker warm-up or inference.
+	if srv.Store != nil {
+		rec.Status = "running"
+		rec.Result = map[string]any{
+			"lease_id":      lease.LeaseID,
+			"fencing_token": lease.FencingToken,
+		}
+		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		writeCtx, cancelWrite := context.WithTimeout(execCtx, 5*time.Second)
+		writeErr := srv.Store.Update(writeCtx, rec)
+		cancelWrite()
+		if writeErr != nil {
+			return "local_5090_2gpu", 2, nil, errTaskWrite
+		}
+	}
 
 	bindLease := func(ident RuntimeIdentity) error {
 		leaseMu.Lock()

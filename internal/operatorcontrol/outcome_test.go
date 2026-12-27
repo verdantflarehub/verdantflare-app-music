@@ -3,6 +3,8 @@ package operatorcontrol
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -66,5 +68,32 @@ func TestOutcomeAfterCancellation(t *testing.T) {
 		if !errors.Is(err, ErrIdempotencyConflict) || other.TaskID != "" || store.writes != 1 {
 			t.Fatal("wrong owner")
 		}
+	}
+}
+
+func TestMusic3RunningWriteFailureStopsDispatch(t *testing.T) {
+	t.Setenv("MUSIC3_HANDOFF_DIR", t.TempDir())
+	t.Setenv("MUSIC3_CHENGDU_BRIDGE_URL", "")
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/health" {
+			t.Error("unexpected dispatch")
+		}
+		w.Write([]byte("{}"))
+	}))
+	defer engine.Close()
+	store := &outcomeStore{cancel: func() {}, fail: true, t: t}
+	server := NewServer(Music3Spec())
+	server.Store = store
+	server.Music3Exec = &Music3Executor{EngineURL: engine.URL}
+	submit := func() (TaskRecord, bool, error) {
+		return server.submitTask(context.Background(), "mcp", "owner", "org", "project", "original-key", map[string]any{})
+	}
+	rec, replay, err := submit()
+	if replay || err != errTaskWrite || store.writes != 2 || rec.TaskID == "" || rec.Result != nil || rec.Status != "" {
+		t.Fatal("expected original task ID only", err, store.writes)
+	}
+	again, replay, err := submit()
+	if !replay || err != nil || again.TaskID != rec.TaskID || again.Status != "queued" || store.writes != 2 {
+		t.Fatal("replayed original dispatch")
 	}
 }
