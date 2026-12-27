@@ -300,6 +300,7 @@ let currentDetailTask = null;
 let activeStemIdx = 0;
 let savedTasksScrollY = 0;
 let isPageActive = true;
+let viewRevision = 0;
 let isComposing = false;
 let pollTimer = null;
 
@@ -552,20 +553,31 @@ function initThemeAndBridge() {
     ro.observe(document.body);
   }
 
-  try {
-    sdk?.lifecycle?.onActivated?.(() => {
-      isPageActive = true;
-      refreshDashboardData(true);
-    });
-    sdk?.lifecycle?.onDeactivated?.(() => {
-      isPageActive = false; resetAudioPreview(); releaseReferenceAudio(); song.hide();
-    });
-  } catch {}
-
-  document.addEventListener("visibilitychange", () => {
-    isPageActive = document.visibilityState !== "hidden";
-    if (!isPageActive) { resetAudioPreview(); releaseReferenceAudio(); }
+  let hostActive = true, disposed = false;
+  function updateVisibility() {
+    const active = !disposed && hostActive && document.visibilityState !== "hidden";
+    if (active === isPageActive) return;
+    isPageActive = active;
+    if (active) void refreshDashboardData(true);
+    else { leaveDetail(); song.hide(); }
+  }
+  sdk?.lifecycle?.subscribe?.(event => {
+    if (event === "dispose") { disposed = true; clearInterval(pollTimer); }
+    hostActive = event === "active";
+    updateVisibility();
   });
+  sdk?.context?.subscribe?.(() => {
+    leaveDetail();
+    song.hide();
+    tasks = [];
+    if (isPageActive) void refreshDashboardData(true);
+  });
+  document.addEventListener("visibilitychange", updateVisibility);
+  window.addEventListener("pagehide", () => { hostActive = false; updateVisibility(); });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) { hostActive = true; updateVisibility(); }
+  });
+  updateVisibility();
 }
 
 function updateProjectFilterOptions() {
@@ -957,23 +969,35 @@ function renderMcpSection() {
 }
 
 async function readTrackBlob(task, stem) {
+  const receipt = await checkTrackAccess(task, stem, "download");
+  const handle = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+  const path = receipt.content_path;
+  if (!new RegExp("^/studio/dashboards/" + handle + "/content/" + handle + "$").test(path)) {
+    throw Error("音轨回执不一致");
+  }
+  return fetchTrackBlob(path, stem);
+}
+
+async function checkTrackAccess(task, stem, mode = "metadata") {
   const fixed = stem?.artifact_id;
   if (!/^vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(fixed)
       || !task?.project || !task.id || !["audio/wav", "audio/mpeg"].includes(stem.media_type)
-      || !Number.isSafeInteger(stem.size) || stem.size < 1 || stem.size > 1 << 30
+      || !Number.isSafeInteger(stem.size) || stem.size < 1 || stem.size > (1 << 30)
       || !/^[a-f0-9]{64}$/.test(stem.sha256)) throw Error("音轨信息不完整");
   const receipt = await sdk.capabilities.call("artifact.read", {
-    mode: "download", music_task_id: task.id, project_id: task.project, artifact_id: fixed
+    mode, music_task_id: task.id, project_id: task.project, artifact_id: fixed
   });
-  const handle = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
-  const path = receipt?.content_path;
   if (receipt?.status !== "hit" || receipt.artifact_id !== fixed || receipt.size !== stem.size ||
       receipt.sha256 !== stem.sha256 || receipt.mime !== stem.media_type ||
-      !new RegExp("^/studio/dashboards/" + handle + "/content/" + handle + "$").test(path)) {
+      (mode === "metadata" && "content_path" in receipt)) {
     throw Error("音轨回执不一致");
   }
+  return receipt;
+}
+
+async function fetchTrackBlob(path, stem) {
   const response = await fetch(path, {credentials:"same-origin", mode:"same-origin", redirect:"error", cache:"no-store"});
-  if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== stem.media_type) {
+  if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== stem.media_type) {
     throw Error("音轨不可用");
   }
   const blob = await response.blob();
@@ -984,13 +1008,32 @@ async function readTrackBlob(task, stem) {
   return blob;
 }
 
-let audioRevision = 0, audioLoad = null;
+let audioRevision = 0, audioLoad = null, audioPreview = null;
+// Retain at most one track in the current detail view. Never cache permission.
+async function detailTrack(task, stem) {
+  if (!isPageActive || task !== currentDetailTask) throw Error("音轨不可用");
+  const reuse = audioPreview?.task === task && audioPreview.stem === stem;
+  if (!reuse) audioPreview = {task, stem, pending: readTrackBlob(task, stem)};
+  const entry = audioPreview;
+  const epoch = audioRevision;
+  try {
+    const blob = await entry.pending;
+    if (epoch !== audioRevision || task !== currentDetailTask) throw Error("音轨已切换");
+    if (reuse) await checkTrackAccess(task, stem);
+    return blob;
+  } catch (error) {
+    if (audioPreview === entry) audioPreview = null;
+    throw error;
+  }
+}
+
 function resetAudioPreview() {
-  audioRevision++; audioLoad = null;
+  audioRevision++; audioLoad = null; audioPreview = null;
   const audio = $("#audioElement");
   audio?.pause();
   if (audio?.src?.startsWith("blob:")) URL.revokeObjectURL(audio.src);
   audio?.removeAttribute("src");
+  audio?.load?.();
   $("#playToggleBtn").textContent = "▶ 播放";
   $("#waveProgress").style.width = "0%";
   $("#playerTime").textContent = "00:00 / --:--";
@@ -1013,32 +1056,41 @@ async function loadAudioPreviewForStem(stem) {
   const work = (async () => {
     try {
       $("#playerStatusText").textContent = "正在加载音频…";
-      const blob = await readTrackBlob(currentDetailTask, stem);
+      const blob = await detailTrack(currentDetailTask, stem);
       if (epoch !== audioRevision || !isPageActive) return false;
       audio.src = URL.createObjectURL(blob);
       $("#playerStatusText").textContent = "点击播放";
       return true;
     } catch (err) {
-      if (epoch === audioRevision) $("#playerStatusText").textContent = `加载失败：${err.message || err}，点击重试`;
+      if (epoch === audioRevision) {
+        releaseReferenceAudio();
+        $("#playerStatusText").textContent = `加载失败：${err.message || err}，点击重试`;
+      }
       return false;
     }
   })();
   audioLoad = work;
   try { return await work; } finally { if (audioLoad === work) audioLoad = null; }
 }
-let playbackPending = false;
+let playbackPending = null;
 async function toggleAudioPlayback() {
-  if (playbackPending) return;
+  if (playbackPending === audioRevision) return;
   const audio = $("#audioElement"), stem = currentDetailTask?.stems?.[activeStemIdx], epoch = audioRevision;
   if (!audio || !stem || $("#playToggleBtn").disabled) return;
-  playbackPending = true;
+  playbackPending = epoch;
   try {
-    if (!audio.src && !await loadAudioPreviewForStem(stem)) return;
+    if (audio.src && audio.paused) await checkTrackAccess(currentDetailTask, stem);
+    else if (!audio.src && !await loadAudioPreviewForStem(stem)) return;
     if (epoch !== audioRevision || !isPageActive) return;
     if (audio.paused) { await audio.play(); if (epoch === audioRevision) { $("#playToggleBtn").textContent = "⏸ 暂停"; $("#playerStatusText").textContent = "正在播放"; } }
     else { audio.pause(); $("#playToggleBtn").textContent = "▶ 播放"; $("#playerStatusText").textContent = "已暂停"; }
-  } catch (err) { if (epoch === audioRevision) $("#playerStatusText").textContent = `播放失败：${err.message || err}，点击重试`; }
-  finally { playbackPending = false; }
+  } catch (err) {
+    if (epoch === audioRevision) {
+      resetAudioPreview();
+      releaseReferenceAudio();
+      $("#playerStatusText").textContent = `播放失败：${err.message || err}，点击重试`;
+    }
+  } finally { if (playbackPending === epoch) playbackPending = null; }
 }
 
 function releaseReferenceAudio() {
@@ -1046,7 +1098,15 @@ function releaseReferenceAudio() {
     el.pause();
     if (el.src?.startsWith("blob:")) URL.revokeObjectURL(el.src);
     el.removeAttribute("src");
+    el.load();
   }
+}
+
+function leaveDetail() {
+  viewRevision++;
+  resetAudioPreview();
+  releaseReferenceAudio();
+  currentDetailTask = null;
 }
 
 async function hydrateRefAudioPreviews() {
@@ -1055,19 +1115,32 @@ async function hydrateRefAudioPreviews() {
     // Fetch the original only when the user requests playback.
     const stem = task?.stems.find(s => s.artifact_id === el.dataset.refAudioId);
     if (!stem) continue;
+    el.setAttribute("controlslist", "nodownload");
+    let loading = false;
     el.addEventListener("click", async () => {
-      if (el.src) return;
+      if (loading || el.src || !isPageActive || currentDetailTask !== task) return;
+      const revision = audioRevision;
+      loading = true;
       try {
-        const blob = await readTrackBlob(task, stem);
-        if (!isPageActive || !el.isConnected || currentDetailTask !== task) return;
+        const blob = await detailTrack(task, stem);
+        if (!isPageActive || !el.isConnected || currentDetailTask !== task || revision !== audioRevision) return;
         el.src = URL.createObjectURL(blob);
         await el.play();
-      } catch { showBanner("参考音轨不可用", true); }
+      } catch {
+        if (revision === audioRevision) {
+          resetAudioPreview();
+          releaseReferenceAudio();
+          showBanner("参考音轨不可用", true);
+        }
+      }
+      finally { loading = false; }
     });
   }
 }
 
 async function downloadArtifactLossless(artifactId, filename) {
+  const epoch = audioRevision;
+  if (!isPageActive) return;
   try {
     showBanner(`正在准备下载 ${filename}...`);
     const task = currentDetailTask;
@@ -1075,8 +1148,7 @@ async function downloadArtifactLossless(artifactId, filename) {
     if (!stem) throw Error("文件不可用");
     let blob;
     if (stem.media_type.startsWith("audio/")) {
-      blob = await readTrackBlob(task, stem);
-      if (!isPageActive || currentDetailTask !== task) return;
+      blob = await detailTrack(task, stem);
     } else {
       const first = await apiRequest("GET", `/api/artifacts/${encodeURIComponent(artifactId)}/chunk/0`);
       const totalChunks = Number(first.total_chunks) || 1;
@@ -1093,6 +1165,7 @@ async function downloadArtifactLossless(artifactId, filename) {
       });
       blob = new Blob(byteArrays, { type: first.media_type || "application/octet-stream" });
     }
+    if (epoch !== audioRevision || !isPageActive || currentDetailTask !== task) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1103,6 +1176,9 @@ async function downloadArtifactLossless(artifactId, filename) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     showBanner("");
   } catch (err) {
+    if (epoch !== audioRevision) return;
+    resetAudioPreview();
+    releaseReferenceAudio();
     showBanner(`下载失败：${err.message || err}`, true);
   }
 }
@@ -1161,6 +1237,7 @@ function renderPromptWithChips(t) {
 }
 
 async function renderTaskDetail(taskId) {
+  const revision = viewRevision;
   let t = tasks.find((x) => x.id === taskId);
   if (!t) {
     try {
@@ -1168,7 +1245,8 @@ async function renderTaskDetail(taskId) {
       if (res?.task) t = normalizeTask(res.task);
     } catch {}
   }
-  if (!t) { showBanner("任务不存在或无权访问", true); return; }
+  if (revision !== viewRevision || !isPageActive) return;
+  if (!t || t.id !== taskId) { showBanner("任务不存在或无权访问", true); return; }
 
   releaseReferenceAudio();
   currentDetailTask = t;
@@ -1418,6 +1496,8 @@ function syncRoute(nextRoute, notifyHost = true) {
     currentRoute = location.hash.slice(1);
   }
   const rawHash = currentRoute || "tasks";
+  leaveDetail();
+  if (!isPageActive) return;
 
   $("#songStudio").hidden = rawHash !== "studio";
   if (rawHash === "studio") song.show(); else song.hide();
@@ -1434,7 +1514,6 @@ function syncRoute(nextRoute, notifyHost = true) {
     return;
   }
 
-  resetAudioPreview();
   if ($("#titleEditBar")) $("#titleEditBar").hidden = true;
 
   if ($("#appBreadcrumb")) $("#appBreadcrumb").hidden = true;
@@ -1477,6 +1556,7 @@ function syncRoute(nextRoute, notifyHost = true) {
 
 async function refreshDashboardData(silent = false) {
   if (!isPageActive && silent) return;
+  const revision = viewRevision;
   try {
     const [dashData, catalogData, mcpData] = await Promise.all([
       apiRequest("GET", "/api/dashboard"),
@@ -1486,6 +1566,7 @@ async function refreshDashboardData(silent = false) {
         .catch(() => null),
     ]);
 
+    if (!isPageActive || revision !== viewRevision) return;
     if (dashData?.app_version && $("#appVersionBadge")) {
       $("#appVersionBadge").textContent = `Music MCP · v${dashData.app_version}`;
     }
@@ -1505,6 +1586,7 @@ async function refreshDashboardData(silent = false) {
     if (!silent) showBanner("");
     syncRoute();
   } catch (err) {
+    if (!isPageActive || revision !== viewRevision) return;
     if (!silent) {
       showBanner(`数据同步失败：${err.message || err}`, true);
     }
@@ -1696,8 +1778,7 @@ document.addEventListener("click", async (e) => {
     const audio = $("#audioElement");
     if (audio && audio.src) {
       audio.currentTime = sec;
-      audio.play().catch(() => {});
-      $("#playToggleBtn").textContent = "⏸ 暂停";
+      if (audio.paused) await toggleAudioPlayback();
     } else {
       const total = formatTimeSec(currentDetailTask?.durationSeconds || 0);
       $("#playerTime").textContent = `${formatTimeSec(sec)} / ${total}`;
@@ -1728,6 +1809,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (e.target.closest("#titleSaveBtn") && currentDetailTask) {
+    const editing = currentDetailTask;
     const nextTitle = ($("#titleEditInput")?.value || "").trim();
     if (!nextTitle) {
       showBanner("任务标题不能为空", true);
@@ -1737,9 +1819,10 @@ document.addEventListener("click", async (e) => {
       const res = await apiRequest("POST", `/api/tasks/${encodeURIComponent(currentDetailTask.id)}/title`, {
         title: nextTitle,
       });
-      if (res?.task) {
+      if (currentDetailTask !== editing || !isPageActive) return;
+      if (res?.task && res.task.task_id === editing.id) {
         const updated = normalizeTask(res.task);
-        currentDetailTask = updated;
+        currentDetailTask.title = updated.title;
         const idx = tasks.findIndex((x) => x.id === updated.id);
         if (idx >= 0) tasks[idx] = updated;
         if ($("#detailShellTitle")) {
@@ -1852,7 +1935,6 @@ function handleWaveSeek(e) {
 }
 
 $("#waveTrack")?.addEventListener("click", handleWaveSeek);
-window.addEventListener("pagehide", resetAudioPreview);
 
 const searchEl = $("#searchInput");
 if (searchEl) {

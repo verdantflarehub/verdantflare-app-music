@@ -39,6 +39,13 @@ function createSongStudio() {
   const lyrics = el("Lyrics"), style = el("Style"), form = el("Form")
   const seconds = el("Seconds"), seed = el("Seed"), candidate = el("Candidate")
   const player = el("Player"), link = el("Download"), canvas = el("Wave")
+  player.setAttribute("controlslist", "nodownload")
+  link.onkeydown = event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault()
+      link.click()
+    }
+  }
   const submit = form.querySelector("[type=submit]")
   const call = (action, args = {}) => sdk.capabilities.call("music.creation", {action, ...args})
   let visible = false, locked = true, busy = false, spec, timer, version = 0, playId = 0, url, selected
@@ -221,6 +228,7 @@ function createSongStudio() {
   form.oninput = check
   function stop() {
     playId++
+    link.onclick = null
     player.ontimeupdate = null
     player.pause()
     player.removeAttribute("src")
@@ -241,14 +249,37 @@ function createSongStudio() {
     try {
       const original = await call("result", { taskId: selected })
       if (seq !== playId || original.taskId !== selected) return
-      const blob = await readTrackBlob({id: selected, project: original.projectId}, {
+      const task = {id: selected, project: original.projectId}
+      const stem = {
         artifact_id: original.artifact, sha256: original.sha256, size: original.size, media_type: "audio/wav"
-      })
+      }
+      const blob = await readTrackBlob(task, stem)
+      if (seq !== playId) return
       const buffer = await blob.arrayBuffer()
       if (seq !== playId) return
       url = URL.createObjectURL(blob)
-      player.src = link.href = url
-      link.download = selected + ".wav"
+      player.src = url
+      let checking = false
+      link.onclick = async event => {
+        event.preventDefault()
+        if (checking || seq !== playId || !visible || !isPageActive) return
+        checking = true
+        try {
+          await checkTrackAccess(task, stem)
+          if (seq !== playId || !visible || !isPageActive) return
+          const save = document.createElement("a")
+          save.href = url
+          save.download = task.id + ".wav"
+          save.click()
+        } catch {
+          if (seq === playId) {
+            stop()
+            el("Tip").textContent = "暂时无法核对音频，请重新选择这首歌。"
+          }
+        } finally {
+          checking = false
+        }
+      }
       el("Tip").textContent = "原始音频 · WAV"
       el("Detail").onclick = () => syncRoute("task=" + item.taskId)
       link.hidden = player.hidden = el("Detail").hidden = false
@@ -321,11 +352,15 @@ function createSongStudio() {
       const denied = [config, receipt].map(result => result.reason?.code || result.reason?.message)
       locked = !["idle","completed","failed"].includes(state)
       if (denied.includes('SESSION_EXPIRED') || denied.includes('SESSION_REVOKED')) {
+        stop()
         locked = true
         message('应用会话已失效，请重新打开应用。')
+        return
       } else if (denied.includes('CAPABILITY_DENIED')) {
+        stop()
         locked = true
         message('当前应用未获创作授权，请联系管理员检查应用配置。')
+        return
       } else if (state === "running") {
         message("正在生成，可以离开，稍后会查回原任务。")
         timer = setTimeout(() => reload(),5000)
@@ -333,10 +368,15 @@ function createSongStudio() {
       else if (state === "failed") message("本地引擎未启动，请核对服务状态。")
       else message(spec?.accepting ? "" : "当前安装暂未开放个人歌曲生成，请刷新或检查本地服务。")
       if (!recent.value) {
+        stop()
         el("Recent").textContent = "暂时无法读取最近生成，请刷新。"
         return
       }
       const list = recent.value.tasks
+      if (selected && !list.some(item => item.taskId === selected)) {
+        stop()
+        selected = null
+      }
       el("Recent").replaceChildren(...list.map(item => {
         const b = document.createElement("button")
         b.dataset.id = item.taskId

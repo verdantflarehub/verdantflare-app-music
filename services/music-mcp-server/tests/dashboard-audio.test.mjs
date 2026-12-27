@@ -18,6 +18,27 @@ test('play loads once, then plays; changing stem rejects a late response',async(
  ctx.selectAudioStem({...stem,artifact_id:'b'});ctx.currentDetailTask.stems[0]={...stem,artifact_id:'b'};
  const pending=ctx.toggleAudioPlayback();ctx.selectAudioStem({...stem,artifact_id:'c'});finish(new Blob(['b']));await pending;assert.equal(audio.src,'');assert.equal(audio.paused,true);
 });
+test('detail coalesces the original, rechecks each reuse and drops denied bytes',async()=>{
+ let reads=0, checks=0, denied=false
+ const {ctx,stem}=setup(async()=>{reads++;return new Blob(['a'])})
+ const task=ctx.currentDetailTask
+ ctx.checkTrackAccess=async(t,s)=>{
+   assert.equal(t,task);assert.equal(s,stem);checks++
+   if(denied)throw Error('denied')
+ }
+ const [first,second]=await Promise.all([ctx.detailTrack(task,stem),ctx.detailTrack(task,stem)])
+ assert.equal(first,second)
+ assert.equal(reads,1);assert.equal(checks,1)
+ denied=true
+ await assert.rejects(ctx.detailTrack(task,stem),/denied/)
+ assert.equal(checks,2)
+ denied=false
+ await ctx.detailTrack(task,stem)
+ assert.equal(reads,2)
+ ctx.isPageActive=false
+ await assert.rejects(ctx.detailTrack(task,stem))
+ assert.equal(reads,2)
+})
 test('failed preview stays failed and retry can recover',async()=>{
  let fail=true;const {ctx,audio,get}=setup(async()=>{if(fail)throw Error('offline');return new Blob(['a'])});
  await ctx.toggleAudioPlayback();assert.match(get('#playerStatusText').textContent,/加载失败.*offline/);assert.equal(audio.src,'');fail=false;await ctx.toggleAudioPlayback();assert.equal(audio.paused,false);
