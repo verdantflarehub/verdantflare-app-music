@@ -1,5 +1,8 @@
 import json
+import sqlite3
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +14,60 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
     async def query(self, name, **args):
         result = await server.mcp.call_tool("music.budget", dict(tool=name, arguments=args))
         return result.structured_content
+
+    async def test_status_quote_requires_one_locator(self):
+        request = "018fa210-1234-7000-8000-123456789abc"
+        with (patch.object(server, "budget_permitted", return_value=True) as grant,
+              patch.object(server.song_requests, "receipt", side_effect=AssertionError("receipt access"))):
+            for args, field in [
+                ({}, "task_id"), ({"project_id": "p"}, "request_id"),
+                ({"request_id": request}, "project_id"),
+                ({"project_id": "p", "request_id": "invalid"}, "request_id"),
+                ({"task_id": "a", "project_id": "p"}, "task_id"),
+                ({"creation_spec": True, "task_id": "a"}, "creation_spec"),
+                ({"task_id": "../bad"}, "task_id"),
+            ]:
+                self.assertEqual((await self.query("music.status", **args))["error"]["field"], "arguments." + field)
+            self.assertEqual((await self.query("music.status", creation_spec=True))["status"], "free")
+            grant.assert_not_called()
+            self.assertEqual((await self.query("music.status", project_id="p", request_id=request))["status"], "free")
+            grant.assert_called_once_with("p", write=False)
+
+    async def test_task_quotes_use_readonly_index_and_current_project_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tasks = server.TaskStore(SimpleNamespace(root=root))
+            rows = {k: {"task_id": k, "project_id": "p", "artifacts": [{"artifact_id": k + "-out"}]}
+                    for k in ("available", "blocked", "hidden", "deleted")}
+            tasks.tasks_file.write_text(json.dumps({"tasks": rows, "deleted_task_ids": ["deleted"]}))
+            with (patch.object(server, "_active_tasks", return_value=tasks),
+                  patch.object(server, "budget_permitted", return_value=True) as grant,
+                  patch.object(tasks, "sync_from_artifacts", side_effect=AssertionError("scan")),
+                  patch.object(server, "_delivery_task", side_effect=AssertionError("recovery"))):
+                denied = {"error": {"code": "project_access_denied"}}
+                self.assertEqual(await self.query("music.result", task_id="available"), denied)
+                self.assertFalse(tasks.db_path.exists())
+                db = sqlite3.connect(tasks.db_path)
+                with db:
+                    db.execute("CREATE TABLE content_ratings (version_id TEXT PRIMARY KEY, rating TEXT)")
+                    db.execute("INSERT INTO content_ratings VALUES ('blocked','nsfw'),('hidden-out','nsfw')")
+                db.close()
+                def snapshot():
+                    return {p.name: p.read_bytes() for p in root.iterdir()}
+                before = snapshot()
+                for tool in ("music.result", "music.status"):
+                    grant.reset_mock()
+                    for key in ("missing", "deleted", "blocked", "hidden"):
+                        self.assertEqual(await self.query(tool, task_id=key), denied)
+                    grant.assert_not_called()
+                    grant.return_value = True
+                    quote = await self.query(tool, task_id="available")
+                    self.assertEqual(quote["status"], "free")
+                    self.assertNotIn("available", json.dumps(quote))
+                    grant.assert_called_once_with("p", write=False)
+                    grant.return_value = False
+                    self.assertEqual(await self.query(tool, task_id="available"), denied)
+                self.assertEqual(snapshot(), before)
 
     async def test_quote_never_resolves_execution_tracks(self):
         from verdantflare_music_mcp.access import Access, CURRENT

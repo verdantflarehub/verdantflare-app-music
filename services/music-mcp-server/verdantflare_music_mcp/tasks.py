@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import threading
 from typing import Any
@@ -573,6 +575,38 @@ class TaskStore:
             "avg_duration": avg_duration,
             "artifact_count": artifact_count,
         }
+
+    def quote_project(self, task_id: str) -> str | None:
+        """Consult existing indexes only. get_task can re-index artifacts and write files."""
+        with self._lock:
+            tasks, deleted, _ = self._load_bundle()
+            task = tasks.get(task_id)
+            if not isinstance(task, dict) or task_id in deleted or task.get("task_id") != task_id:
+                return None
+            project = task.get("project_id")
+            if not isinstance(project, str) or not project:
+                return None
+            arts = task.get("artifacts", [])
+            if not isinstance(arts, list):
+                return None
+            # Do not use the normal ratings cache, which may initialize the DB.
+            uri = (self.store.root / "tasks.db").resolve().as_uri() + "?mode=ro"
+            try:
+                with closing(sqlite3.connect(uri, uri=True)) as db:
+                    db.execute("BEGIN")
+
+                    def hidden(key):
+                        return db.execute("SELECT 1 FROM content_ratings WHERE version_id=? AND rating='nsfw'",
+                                          (key,)).fetchone() is not None
+
+                    if hidden(task_id) or (arts and not any(
+                        isinstance(a, dict) and isinstance(a.get("artifact_id"), str)
+                        and a["artifact_id"] and not hidden(a["artifact_id"]) for a in arts
+                    )):
+                        return None
+            except sqlite3.Error:
+                return None
+            return project
 
     def get_task(
         self,

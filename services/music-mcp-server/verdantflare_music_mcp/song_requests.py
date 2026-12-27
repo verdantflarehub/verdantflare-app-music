@@ -31,10 +31,15 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def valid_request_id(request):
+    return isinstance(request, str) and bool(re.fullmatch(
+        r"[a-f0-9]{8}-[a-f0-9]{4}-[47][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", request))
+
+
 def receipt(store, caller, project, request, *, params=None, generate=None, allow_recovery=False):
     project = require_project_id(project)
     owner = [(caller or {}).get(k) for k in ("organization_id", "user_id")]
-    if not all(owner) or not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-[47][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", request):
+    if not all(owner) or not valid_request_id(request):
         raise ValueError("invalid song request")
     if params is not None:
         for name, limit in TEXT_LIMITS.items():

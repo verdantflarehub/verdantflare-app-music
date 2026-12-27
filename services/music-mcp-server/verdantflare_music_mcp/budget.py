@@ -53,7 +53,7 @@ def invalid(field):
     return {"error": {"code": "invalid_argument", "field": "arguments." + field}}
 
 
-def estimate(tool, args, schemas, permitted):
+def estimate(tool, args, schemas, permitted, *, task_project):
     if tool == "music.budget" or tool not in schemas:
         return {"error": {"code": "tool_not_found"}}
     field = removed_field(args)
@@ -74,9 +74,32 @@ def estimate(tool, args, schemas, permitted):
             check_media_arguments(tool, args)
         except ValueError:
             return invalid("parameters")
-    if args.get("project_id") is not None:
+    project_id = args.get("project_id")
+    task_id = args.get("task_id")
+    if tool == "music.status":
+        from .song_requests import valid_request_id
+        request = args.get("request_id")
+        if args.get("creation_spec"):
+            if any(x is not None for x in (task_id, project_id, request)):
+                return invalid("creation_spec")
+        elif task_id is not None:
+            if project_id is not None or request is not None:
+                return invalid("task_id")
+        elif not project_id:
+            return invalid("project_id" if request is not None else "task_id")
+        elif not valid_request_id(request):
+            return invalid("request_id")
+    task_lookup = tool in {"music.status", "music.result"} and task_id is not None
+    if task_lookup:
+        from .tasks import TASK_ID_PATTERN
+        if not TASK_ID_PATTERN.fullmatch(task_id.strip()):
+            return invalid("task_id")
+        project_id = task_project(task_id.strip())
+        if not project_id:
+            return {"error": {"code": "project_access_denied"}}
+    if project_id is not None:
         try:
-            project = require_project_id(args["project_id"])
+            project = require_project_id(project_id)
         except ValueError:
             return invalid("project_id")
         from .executor import ExecutionError

@@ -1155,7 +1155,8 @@ production_jobs = register_production(mcp, executor, _emit_artifact_result, _pro
 def music_budget(tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
     """Estimate a music operation without reading media, submitting jobs or loading models."""
     schemas = {item["name"]: item["inputSchema"] for item in TOOLS_SCHEMA}
-    value = budget.estimate(PUBLIC.get(tool, tool), arguments, schemas, budget_permitted)
+    value = budget.estimate(PUBLIC.get(tool, tool), arguments, schemas, budget_permitted,
+                            task_project=lambda task_id: _active_tasks().quote_project(task_id))
     return structured_result(value).model_copy(update={"is_error": "error" in value})
 
 
