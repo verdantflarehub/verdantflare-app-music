@@ -12,7 +12,8 @@ from .track_bindings import check_media_arguments
 
 
 LIMITS = frozenset(("budget_limit", "budget_unit", "price_ceiling", "budget_per_call",
-                    "total_budget", "points", "platform_points"))
+                    "total_budget", "points", "platform_points",
+                    "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"))
 READS = {"music.workflow.preflight", "music.status", "music.result", "music.list",
          "music.production_capabilities", "music.production_status", "music.conditioning_check"}
 FREE = READS | {"music.production_cancel", "music.rate_content", "music.register_score",

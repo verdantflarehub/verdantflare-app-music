@@ -148,7 +148,7 @@ func TestRemovedBudgetFieldsBeforeAdmission(t *testing.T) {
 	for _, spec := range []OperatorSpec{Music3Spec(), AceStepSpec(), UVR5Spec(), RVCSpec(), YuE2Spec()} {
 		s := NewServer(spec)
 		s.IsStopped = func(context.Context) bool { t.Fatal("entered execution gate"); return false }
-		for _, field := range []string{"budget_limit", "budget_unit", "budget_per_call", "price_ceiling", "total_budget", "points", "platform_points", "budget", "quote_id", "approval", "approved", "budget_approved"} {
+		for _, field := range []string{"budget_limit", "budget_unit", "budget_per_call", "price_ceiling", "total_budget", "points", "platform_points", "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"} {
 			args := map[string]any{field: nil}
 			for _, tc := range []struct {
 				path, field string

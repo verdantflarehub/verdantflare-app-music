@@ -152,6 +152,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.query(name))["error"]["code"], "tool_not_found")
         with patch.object(server, "budget_permitted", return_value=False):
             self.assertEqual((await self.query("music.list", project_id="p"))["error"]["code"], "project_access_denied")
+        self.assertTrue({"budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"} <= LIMITS)
         for key in LIMITS:
             self.assertEqual((await self.query("music.generate", **{key: 1}))["error"]["field"], key)
             result = await server.mcp.call_tool("music.generate", {key: None})
