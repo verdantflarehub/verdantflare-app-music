@@ -3,6 +3,7 @@ from __future__ import annotations
 from . import handoff
 import contextlib
 from contextvars import ContextVar
+from functools import wraps
 import hmac
 import json
 import os
@@ -1015,7 +1016,21 @@ def music_rate_content(
     return structured_result(res)
 
 
-@mcp.tool(name="music.status")
+def _public_task_read(handler):
+    # Keep the internal lookup contract. Only MCP clients need a structured
+    # failure, identical for absent and inaccessible tasks.
+    @wraps(handler)
+    def read(*args, **kwargs):
+        try:
+            return handler(*args, **kwargs)
+        except TaskNotFound:
+            return structured_result({"error": {"code": "task_not_found"}}).model_copy(
+                update={"is_error": True}
+            )
+
+    return read
+
+
 def music_status(task_id: str | None = None, project_id: str | None = None,
                  request_id: str | None = None, creation_spec: bool = False) -> types.CallToolResult:
     """Read a task, look up one's song request in a project, or inspect the local creation contract."""
@@ -1056,7 +1071,6 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
     )
 
 
-@mcp.tool(name="music.result")
 def music_result(task_id: str) -> types.CallToolResult:
     """Retrieve generated music artifact IDs and LRC lyrics for a completed task (NSFW items are excluded)."""
     task = _active_tasks().get_task(task_id, include_nsfw=False)
@@ -1075,6 +1089,10 @@ def music_result(task_id: str) -> types.CallToolResult:
             "artifacts": arts,
         }
     )
+
+
+mcp.tool(name="music.status")(_public_task_read(music_status))
+mcp.tool(name="music.result")(_public_task_read(music_result))
 
 
 @mcp.tool(name="music.list")

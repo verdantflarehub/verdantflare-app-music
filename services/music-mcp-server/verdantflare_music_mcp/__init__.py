@@ -1,3 +1,3 @@
 """VerdantFlare Music MCP service."""
 
-__version__ = "0.13.9"
+__version__ = "0.13.10"
