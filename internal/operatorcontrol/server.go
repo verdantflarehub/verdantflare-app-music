@@ -157,7 +157,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
-		AppVersion:      "0.2.7",
+		AppVersion:      "0.2.8",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -190,7 +190,7 @@ func Music3Spec() OperatorSpec {
 func AceStepSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-ace-step",
-		AppVersion:      "0.2.3",
+		AppVersion:      "0.2.4",
 		DisplayName:     "Music ACE-Step 1.5",
 		Subtitle:        "条件音频局部区间重绘与对唱伴奏生成算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -229,7 +229,7 @@ func AceStepSpec() OperatorSpec {
 func UVR5Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-uvr5",
-		AppVersion:      "0.2.3",
+		AppVersion:      "0.2.4",
 		DisplayName:     "Music UVR5 RoFormer",
 		Subtitle:        "伴奏与干声高保真分轨算子应用（常驻 1 副本占 1 卡，支持手动伸缩）。",
 		ExecutionMode:   ModeResidentGPU,
@@ -257,7 +257,7 @@ func UVR5Spec() OperatorSpec {
 func RVCSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-rvc",
-		AppVersion:      "0.2.8",
+		AppVersion:      "0.2.9",
 		DisplayName:     "Music RVC v2",
 		Subtitle:        "干声音色转换与声学训练集预处理算子应用（CPU 常驻，零 GPU 租约开销）。",
 		ExecutionMode:   ModeResidentCPU,
@@ -296,7 +296,7 @@ func RVCSpec() OperatorSpec {
 func YuE2Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-yue2",
-		AppVersion:      "0.2.3",
+		AppVersion:      "0.2.4",
 		DisplayName:     "Music YuE2",
 		Subtitle:        "总谱条件化翻唱编曲与导唱扒谱算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -550,17 +550,28 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/tasks" && r.Method == http.MethodPost {
-		if s.IsStopped != nil && s.IsStopped(r.Context()) {
-			writeErr(w, http.StatusConflict, "APP_STOPPED", "application is stopped")
-			return
-		}
 		var req struct {
 			ProjectID      string         `json:"projectId"`
 			IdempotencyKey string         `json:"idempotencyKey"`
 			Params         map[string]any `json:"params"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
+		var fields map[string]json.RawMessage
+		if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &fields) != nil || fields == nil || json.Unmarshal(raw, &req) != nil {
 			writeErr(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid task payload")
+			return
+		}
+		field := removedBudgetField(fields)
+		if key := removedBudgetField(req.Params); field == "" && key != "" {
+			field = "params." + key
+		}
+		if field != "" {
+			const code = "unsupported_parameter"
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": code, "errorCode": code, "field": field, "message": "Remove this field and query the operator budget tool."})
+			return
+		}
+		if s.IsStopped != nil && s.IsStopped(r.Context()) {
+			writeErr(w, http.StatusConflict, "APP_STOPPED", "application is stopped")
 			return
 		}
 		if projectID == "" {
