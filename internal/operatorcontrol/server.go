@@ -157,7 +157,7 @@ type Server struct {
 func Music3Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-minimax-music3",
-		AppVersion:      "0.2.8",
+		AppVersion:      "0.2.10",
 		DisplayName:     "MiniMax Music 3",
 		Subtitle:        "双物理卡全曲原创生成算子应用，支持双卡算力调度与成都跨集群受控桥接。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -190,7 +190,7 @@ func Music3Spec() OperatorSpec {
 func AceStepSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-ace-step",
-		AppVersion:      "0.2.4",
+		AppVersion:      "0.2.6",
 		DisplayName:     "Music ACE-Step 1.5",
 		Subtitle:        "条件音频局部区间重绘与对唱伴奏生成算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -229,7 +229,7 @@ func AceStepSpec() OperatorSpec {
 func UVR5Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-uvr5",
-		AppVersion:      "0.2.4",
+		AppVersion:      "0.2.6",
 		DisplayName:     "Music UVR5 RoFormer",
 		Subtitle:        "伴奏与干声高保真分轨算子应用（常驻 1 副本占 1 卡，支持手动伸缩）。",
 		ExecutionMode:   ModeResidentGPU,
@@ -257,7 +257,7 @@ func UVR5Spec() OperatorSpec {
 func RVCSpec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-rvc",
-		AppVersion:      "0.2.9",
+		AppVersion:      "0.2.11",
 		DisplayName:     "Music RVC v2",
 		Subtitle:        "干声音色转换与声学训练集预处理算子应用（CPU 常驻，零 GPU 租约开销）。",
 		ExecutionMode:   ModeResidentCPU,
@@ -296,7 +296,7 @@ func RVCSpec() OperatorSpec {
 func YuE2Spec() OperatorSpec {
 	return OperatorSpec{
 		AppID:           "music-yue2",
-		AppVersion:      "0.2.4",
+		AppVersion:      "0.2.6",
 		DisplayName:     "Music YuE2",
 		Subtitle:        "总谱条件化翻唱编曲与导唱扒谱算子应用。",
 		ExecutionMode:   ModeOnDemandGPU,
@@ -579,6 +579,10 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		rec, replayed, err := s.submitTask(r.Context(), "ui", userID, orgID, projectID, strings.TrimSpace(req.IdempotencyKey), req.Params)
 		if err != nil {
+			if errors.Is(err, errTaskWrite) {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "INTERNAL_ERROR", "errorCode": "INTERNAL_ERROR", "message": err.Error(), "taskId": rec.TaskID})
+				return
+			}
 			if errors.Is(err, ErrAppStopped) || strings.Contains(err.Error(), "APP_STOPPED") {
 				writeErr(w, http.StatusConflict, "APP_STOPPED", "application is stopped")
 				return
@@ -694,6 +698,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		params := cloneWithoutKeys(call.Arguments, "request_id", "idempotency_key")
 		rec, _, err := s.submitTask(r.Context(), "mcp", userID, orgID, strings.TrimSpace(projectID), strings.TrimSpace(idemKey), params)
 		if err != nil {
+			if errors.Is(err, errTaskWrite) {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32603, "message": err.Error(), "data": map[string]any{"task_id": rec.TaskID}}})
+				return
+			}
 			if errors.Is(err, ErrAppStopped) || strings.Contains(err.Error(), "APP_STOPPED") {
 				writeJSON(w, http.StatusConflict, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32002, "message": "APP_STOPPED"}})
 				return
@@ -764,6 +772,18 @@ func unsupportedMedia(params map[string]any) bool {
 	return false
 }
 
+var errTaskWrite = errors.New("task result not confirmed; check the original task before retrying")
+
+// Only persist the outcome after execution. Never detach admission or dispatch.
+func (s *Server) saveOutcome(ctx context.Context, rec TaskRecord) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.Store.Update(writeCtx, rec); err != nil {
+		return errTaskWrite
+	}
+	return nil
+}
+
 func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectID, idemKey string, params map[string]any) (TaskRecord, bool, error) {
 	if unsupportedMedia(params) {
 		return TaskRecord{}, false, errors.New("EXECUTION_ERROR:unsupported_audio_transport")
@@ -807,7 +827,9 @@ func (s *Server) submitTask(ctx context.Context, source, userID, orgID, projectI
 			rec.Result = result
 		}
 		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		_ = s.Store.Update(ctx, rec)
+		if err := s.saveOutcome(ctx, rec); err != nil {
+			return TaskRecord{TaskID: rec.TaskID}, false, err
+		}
 		if execErr != nil {
 			if errors.Is(execErr, ErrAppStopped) {
 				return rec, false, ErrAppStopped
