@@ -196,14 +196,14 @@ def _delivery_caller():
     return {"organization_id": access.organization, "user_id": access.user}
 
 
-def _delivery_task(task, *, recover=False):
+def _delivery_task(task, *, recover=False, visible_output=False):
     caller = _delivery_caller()
     if caller is None:
         return task
     project, task_id = task["project_id"], task["task_id"]
     tracks = TrackDelivery(_active_store())
     visible = {a["artifact_id"] for a in task.get("artifacts", [])}
-    status, receipts = tracks.snapshot(caller, project, task_id, visible)
+    status, receipts = tracks.snapshot(caller, project, task_id, visible, visible_output=visible_output)
     if recover and status == "archiving" and permitted(project, write=True):
         try:
             with project_audio_importer.delivery_client() as client:
@@ -1074,7 +1074,7 @@ def music_status(task_id: str | None = None, project_id: str | None = None,
 def music_result(task_id: str) -> types.CallToolResult:
     """Retrieve generated music artifact IDs and LRC lyrics for a completed task (NSFW items are excluded)."""
     task = _active_tasks().get_task(task_id, include_nsfw=False)
-    task = _delivery_task(task, recover=True)
+    task = _delivery_task(task, recover=True, visible_output=True)
     arts = task.get("artifacts", [])
     return structured_result(
         {

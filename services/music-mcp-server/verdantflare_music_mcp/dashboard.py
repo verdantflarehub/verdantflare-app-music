@@ -44,14 +44,14 @@ def _error_response(code: str, status_code: int = 400) -> JSONResponse:
 
 
 def public_task(tasks_store, task):
-    """Only the session's fixed receipts may appear as playable audio."""
+    """Expose only fixed receipts for visible output tracks."""
     access = CURRENT.get()
     visible = {a["artifact_id"] for a in task.get("artifacts", [])}
     status, tracks = "unavailable", []
     if access and access.organization and access.user:
         status, tracks = TrackDelivery(tasks_store.store).snapshot(
             {"organization_id": access.organization, "user_id": access.user},
-            task["project_id"], task["task_id"], visible,
+            task["project_id"], task["task_id"], visible, visible_output=True,
         )
     reports = [{k:v for k,v in a.items() if k not in {"download_path", "download_url"}}
                for a in task.get("artifacts", []) if not a["media_type"].startswith("audio/")]

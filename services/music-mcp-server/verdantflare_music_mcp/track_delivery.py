@@ -108,14 +108,25 @@ class TrackDelivery:
             raise ArtifactError("music delivery not found")
         return row[0], json.loads(row[1])
 
-    def snapshot(self, caller, project, task, visible):
+    def snapshot(self, caller, project, task, visible, *, visible_output=False):
         """A list/read never stages historical output or reveals a hidden track."""
         # A historical task has no journal and may predate UUIDv7 identifiers.
-        path = self._path((caller["organization_id"], caller["user_id"], project, task))
+        key = caller["organization_id"], caller["user_id"], project, task
+        path = self._path(key)
+        if visible_output and not path.is_file() and CURRENT.get() and visible:
+            # Project authorization belongs to the viewer. The issuer only
+            # identifies the immutable journal, never an RPC or a write.
+            if not permitted(project):
+                return "unavailable", []
+            owner = TrackBindings(self.store).output_owner(key[0], project, task)
+            if not owner:
+                return "unavailable", []
+            key = key[0], owner, project, task
+            path = self._path(key)
         if not path.is_file():
             return "unavailable", []
-        key = self._key(caller, project, task, write=False)
-        with closing(sqlite3.connect(path)) as db:
+        self._key(caller, project, task, write=False)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             manifest, slots = self._batch(db, key)
         ids = [item["artifact_id"] for item in json.loads(manifest)]
         if not all("receipt" in slot for slot in slots):

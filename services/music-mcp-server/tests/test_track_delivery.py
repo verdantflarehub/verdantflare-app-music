@@ -9,6 +9,7 @@ import httpx
 
 from verdantflare_music_mcp.access import Access, CURRENT
 from verdantflare_music_mcp.artifacts import ArtifactError, ArtifactStore
+from verdantflare_music_mcp.tasks import TaskStore
 from verdantflare_music_mcp.track_delivery import TrackDelivery, _new_id
 
 
@@ -84,6 +85,46 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(result, self.music.resume(*self.key, self.client))
         self.assertEqual(self.puts, {0: 1, 1: 1})
 
+    def test_dashboard_peer_reads_visible_receipts_without_reopening_delivery(self):
+        self.music.stage(*self.key, self.files)
+        self.interrupt = None
+        delivered = self.music.resume(*self.key, self.client)
+        self.client.close()
+        visible = {self.files[4].artifact_id}
+        peer = dict(self.caller, user_id=_new_id())
+        grants = {(self.project, False): True, (self.project, True): False}
+        token = CURRENT.set(Access(peer["organization_id"], peer["user_id"], grants))
+        try:
+            args = (peer, self.project, self.key[2], visible)
+            self.assertEqual(self.music.snapshot(*args), ("unavailable", []))
+            self.assertEqual(self.music.snapshot(*args, visible_output=True), ("completed", delivered[:1]))
+            self.assertEqual(self.music.snapshot(*args[:3], set(), visible_output=True), ("unavailable", []))
+            with self.assertRaises(ArtifactError):
+                self.music.resume(*args[:3], self.client)
+            grants[(self.project, False)] = False
+            self.assertEqual(self.music.snapshot(*args, visible_output=True), ("unavailable", []))
+        finally:
+            CURRENT.reset(token)
+
+    def test_shared_song_does_not_inherit_another_songs_lyrics(self):
+        tasks = TaskStore(self.store)
+        grants = {(self.project, False): True, (self.project, True): False}
+        owner = {(self.project, False): True, (self.project, True): True}
+        token = CURRENT.set(Access(self.caller["organization_id"], self.caller["user_id"], owner))
+        try:
+            def song(name, lyrics):
+                rec = self.store.create(project_id=self.project, operation="music.generate",
+                                        filename=name, media_type="audio/mpeg", payload=name.encode())
+                return tasks.record_operation(project_id=self.project, operation="music.generate",
+                                              records=[rec], params={"lyrics_lrc": lyrics})["task_id"]
+            first = song("first.mp3", None)
+            second = song("second.mp3", "second-task-only")
+            CURRENT.set(Access(self.caller["organization_id"], _new_id(), grants))
+            self.assertEqual(tasks.get_task(second)["lyrics_lrc"], "second-task-only")
+            self.assertFalse(tasks.get_task(first)["lyrics_lrc"])
+        finally:
+            CURRENT.reset(token)
+
     def test_changed_manifest_and_access(self):
         self.music.stage(*self.key, self.files)
         with self.assertRaises(ArtifactError):
@@ -125,6 +166,15 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(len(status["artifacts"]), 2)
         result = server.music_result(pending["task_id"]).structured_content
         self.assertEqual(status["artifacts"], result["artifacts"])
+        peer = Access(self.caller["organization_id"], _new_id(),
+                      {(self.project, True): False, (self.project, False): True})
+        viewer = CURRENT.set(peer)
+        try:
+            with patch.object(TrackDelivery, "resume", side_effect=AssertionError("read resumed a delivery")):
+                shared = server.music_result(pending["task_id"]).structured_content
+            self.assertEqual(shared["artifacts"], result["artifacts"])
+        finally:
+            CURRENT.reset(viewer)
         self.addCleanup(server.MUSIC_CALLER.reset, server.MUSIC_CALLER.set(self.caller))
         fixed = result["artifacts"][-1]["artifact_id"]
         self.assertEqual(server._native_track(self.project, fixed), self.files[-1].artifact_id)

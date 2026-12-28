@@ -630,10 +630,12 @@ class TaskStore:
             )
             if projected is None:
                 raise TaskNotFound(value)
-            # If task has no lyrics_lrc yet, check if project has any aligned LRC artifact
-            if not projected.get("lyrics_lrc"):
+            # A creation project holds independent songs. Project-level
+            # alignment for legacy workflows cannot identify a generated song.
+            if projected.get("operation") != "music.generate" and not projected.get("lyrics_lrc"):
                 for other in tasks.values():
-                    if other.get("project_id") == projected.get("project_id") and other.get("lyrics_lrc"):
+                    if (other.get("project_id") == projected.get("project_id")
+                            and other.get("operation") != "music.generate" and other.get("lyrics_lrc")):
                         if not include_nsfw and self.is_task_nsfw(other):
                             continue
                         projected = {**projected, "lyrics_lrc": other["lyrics_lrc"]}

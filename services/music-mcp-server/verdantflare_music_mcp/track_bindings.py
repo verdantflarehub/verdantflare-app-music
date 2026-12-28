@@ -121,6 +121,18 @@ class TrackBindings:
                     db.execute("UPDATE tracks SET source=? WHERE org=? AND actor=? AND project=? AND fixed=?",
                                (values[3], *key))
 
+    def output_owner(self, organization, project, task):
+        """Locate a single existing delivery journal. Never match imported tracks."""
+        if not self.path.is_file():
+            return None
+        source = json.dumps({"kind": "music_output", "task_id": task}, sort_keys=True)
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            owners = db.execute(
+                "SELECT DISTINCT actor FROM tracks WHERE org=? AND project=? AND source=? LIMIT 2",
+                (organization, project, source),
+            ).fetchall()
+        return owners[0][0] if len(owners) == 1 else None
+
     @staticmethod
     def _lookup(db, key):
         row = db.execute("SELECT native,digest,filename,source FROM tracks WHERE "
