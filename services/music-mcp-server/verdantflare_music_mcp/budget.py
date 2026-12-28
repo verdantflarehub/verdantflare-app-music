@@ -46,6 +46,13 @@ _ROUTES = {
 }
 
 
+def _health_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous operator health")
+    return fields
+
+
 def internal_execution(tool, services):
     if tool == "music.duet.preview":
         return True  # In-process PCM preview, without a provider call.
@@ -62,9 +69,12 @@ def internal_execution(tool, services):
             return True
         # A configured fallback may route a local lease failure to the bridge.
         try:
-            health = httpx.get(operator.removesuffix("/mcp") + "/healthz", timeout=2,
-                               trust_env=False, follow_redirects=False).raise_for_status().json()
-        except (httpx.HTTPError, ValueError):
+            response = httpx.get(operator.removesuffix("/mcp") + "/healthz", timeout=2,
+                                 trust_env=False, follow_redirects=False)
+            if response.status_code != 200:
+                return False
+            health = response.json(object_pairs_hook=_health_object)
+        except (httpx.HTTPError, ValueError, RecursionError):
             return False
         return (isinstance(health, dict) and health.get("status") == "ok"
                 and health.get("appId") == app and health.get("localOnly") is True)

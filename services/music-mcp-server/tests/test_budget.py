@@ -28,10 +28,18 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
                              ("free", [], None, None))
             os.environ["MUSIC3_OPERATOR_MCP_URL"] = "http://music-minimax-music3-control:8080/mcp"
             with patch.object(server.budget.httpx, "get") as probe:
-                reply = probe.return_value.raise_for_status.return_value.json
+                http = server.budget.httpx
+                request = http.Request("GET", "http://music-minimax-music3-control:8080/healthz")
                 for flag, status in ((None, "unknown"), (False, "unknown"), (True, "free")):
-                    reply.return_value = {"appId": "music-minimax-music3", "status": "ok", "localOnly": flag}
+                    probe.return_value = http.Response(200, request=request, json={
+                        "appId": "music-minimax-music3", "status": "ok", "localOnly": flag})
                     self.assertEqual((await self.query("music.generate", **args))["status"], status)
+                local = b'{"appId":"music-minimax-music3","status":"ok","localOnly":true}'
+                for code, prefix in ((200, b'"localOnly":false,'), (200, b'"appId":"other",'),
+                                     (200, b'"status":"draining",'), (202, b''), (307, b'')):
+                    with self.subTest(code=code, prefix=prefix):
+                        probe.return_value = http.Response(code, request=request, content=b'{' + prefix + local[1:])
+                        self.assertEqual((await self.query("music.generate", **args))["status"], "unknown")
                 self.assertEqual(probe.call_args.args, ("http://music-minimax-music3-control:8080/healthz",))
                 probe.side_effect = server.budget.httpx.ConnectError("offline")
                 self.assertEqual((await self.query("music.generate", **args))["status"], "unknown")
