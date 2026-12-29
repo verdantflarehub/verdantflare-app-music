@@ -215,17 +215,39 @@ function createSongStudio() {
       confirm('风格要求最长 ' + limit + ' 秒，已选 ' + seconds.value + ' 秒。确定按手动选择生成？取消可返回修改。')
   }
   seconds.oninput = () => { manualSeconds = true }
+  const quoteBox = el("Quote"), cancelQuote = el("Cancel")
+  let review, epoch = 0
+  function draft() {
+    return { lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
+      candidate:Number(candidate.value), ...(seed.value ? {seed:Number(seed.value)} : {}) }
+  }
+  function clearReview() {
+    epoch++
+    review = undefined
+  }
+  cancelQuote.onclick = () => { clearReview(); check(); submit.focus() }
   function check() {
     syncLimit()
+    if (review && review.key !== JSON.stringify(draft())) clearReview()
+    const state = review?.status
+    const pending = state === 'checking' || state === 'preparing'
+    cancelQuote.hidden = !review || state === 'preparing'
+    quoteBox.hidden = !review?.lines?.length
+    quoteBox.dataset.warning = String(!!review?.uncertain || state === 'error')
+    quoteBox.textContent = review?.lines?.join('\n') || ''
+    submit.textContent = busy ? '提交中…' : state === 'checking' ? '查询中…' :
+      state === 'preparing' ? '准备中…' : state === 'needsSpace' ? '准备创作空间' :
+      state === 'error' ? '重新查询' : state !== 'quoted' ? '查看预计消耗' :
+      review.uncertain ? '接受未知费用并生成' : '确认生成'
     const tooLong = checkWriting(spec?.lyrics)
     document.getElementById("styleCount").textContent = style.value.length + (spec ? " / " + spec.style : "")
     for (const preset of el("Presets").children) preset.setAttribute('aria-pressed', String(seconds.value === preset.value))
     el("Duration").textContent = spec ? seconds.value + " 秒" : "—"
     el("Summary").textContent = spec ? "1 首 · 最长 " + seconds.value + " 秒" : "等待读取规格"
-    submit.disabled = locked || busy || !spec?.accepting || !lyrics.value.trim() || !style.value.trim() ||
+    submit.disabled = locked || busy || pending || !spec?.accepting || !lyrics.value.trim() || !style.value.trim() ||
       tooLong || style.value.length > spec.style || !form.checkValidity()
   }
-  form.oninput = check
+  form.oninput = () => { clearReview(); check() }
   function stop() {
     playId++
     link.onclick = null
@@ -314,6 +336,7 @@ function createSongStudio() {
   }
 
   async function reload(preferred) {
+    clearReview()
     const revision = ++version
     clearTimeout(timer)
     if (!visible || busy) return
@@ -394,14 +417,38 @@ function createSongStudio() {
   form.onsubmit = async event => {
     event.preventDefault()
     check()
-    if (submit.disabled || !visible || !syncLimit(true)) return
+    if (submit.disabled || !visible) return
+    const args = draft()
+    if (review?.status !== 'quoted') {
+      const preparing = review?.status === 'needsSpace'
+      const key = JSON.stringify(args), current = ++epoch
+      review = { key, status: preparing ? 'preparing' : 'checking' }
+      check()
+      try {
+        const result = preparing ? await call('prepareSpace') : await call('quote', args)
+        if (!visible || current !== epoch || key !== JSON.stringify(draft())) return
+        if (preparing && result.status === 'ready') clearReview()
+        else if (result.status === 'needsSpace') {
+          review = { key, status:'needsSpace', lines:['请先准备个人创作空间，此操作不会生成歌曲。'] }
+        } else if (result.status === 'quoted' && result.projectId && Array.isArray(result.lines) &&
+            result.lines.length && result.lines.every(line => typeof line === 'string' && line.trim()) &&
+            typeof result.uncertain === 'boolean') {
+          review = { key, status:'quoted', projectId:result.projectId, lines:result.lines, uncertain:result.uncertain }
+        } else throw Error('INVALID_QUOTE')
+      } catch {
+        if (visible && current === epoch) review = { key, status:'error', lines:['无法取得报价，已保留歌词和设置。请刷新核对原任务或重新查询。'] }
+      } finally { if (visible) check() }
+      return
+    }
+    if (!syncLimit(true)) return
+    const projectId = review.projectId
+    clearReview()
     busy = true
     locked = true
     check()
     message("正在核对歌词与生成参数…")
     try {
-      const r = await call("submit",{ lyrics:lyrics.value, style:style.value, seconds:Number(seconds.value),
-        candidate:Number(candidate.value), ...(seed.value ? {seed:Number(seed.value)} : {})})
+      const r = await call("submit", { ...args, projectId })
       busy = false
       if (visible) await reload(r.taskId)
       if (r.status === "busy") message("本地引擎正在处理另一首歌曲，本次未派发，请稍后再试。")
@@ -436,6 +483,6 @@ function createSongStudio() {
       dialog.showModal()
     },
     show() { if (!visible) { visible = true; void reload() } },
-    hide() { if (visible) { closeModels(); visible = false; version++; clearTimeout(timer); stop() } }
+    hide() { if (visible) { clearReview(); closeModels(); visible = false; version++; clearTimeout(timer); stop() } }
   }
 }

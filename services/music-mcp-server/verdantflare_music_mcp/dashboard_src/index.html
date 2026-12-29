@@ -53,7 +53,14 @@
           </details>
           <p id="songMessage" role="status"></p>
         </div>
-        <footer><span role="status" id="songSummary">正在读取规格</span><button type="submit" disabled>生成音乐</button></footer>
+        <footer>
+          <span role="status" id="songSummary">正在读取规格</span>
+          <div id="songQuote" role="status" aria-live="polite" hidden></div>
+          <div class="song-actions">
+            <button type="button" id="songCancel" hidden>取消</button>
+            <button type="submit" disabled>查看预计消耗</button>
+          </div>
+        </footer>
       </form>
       <div class="song-output">
         <div class="song-line"><h2>试听</h2><button type="button" id="songRefresh">刷新</button></div>
