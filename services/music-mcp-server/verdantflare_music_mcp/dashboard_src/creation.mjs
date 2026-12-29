@@ -430,8 +430,8 @@ function createSongStudio() {
         if (preparing && result.status === 'ready') clearReview()
         else if (result.status === 'needsSpace') {
           review = { key, status:'needsSpace', lines:['请先准备个人创作空间，此操作不会生成歌曲。'] }
-        } else if (result.status === 'quoted' && result.projectId && Array.isArray(result.lines) &&
-            result.lines.length && result.lines.every(line => typeof line === 'string' && line.trim()) &&
+        } else if (result.status === 'quoted' && typeof result.projectId === 'string' && result.projectId.trim() &&
+            Array.isArray(result.lines) && result.lines.length && result.lines.every(line => typeof line === 'string' && line.trim()) &&
             typeof result.uncertain === 'boolean') {
           review = { key, status:'quoted', projectId:result.projectId, lines:result.lines, uncertain:result.uncertain }
         } else throw Error('INVALID_QUOTE')
